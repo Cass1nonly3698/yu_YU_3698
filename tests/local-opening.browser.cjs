@@ -36,6 +36,7 @@ function createFixture(tmp, name, seconds, color = 'teal') {
 }
 
 async function inBrowser(mode, fn, record = false) {
+    if (process.env.RP_HUB_OPENING_CASES && !process.env.RP_HUB_OPENING_CASES.split(',').includes(mode)) return;
     const browser = await (process.env.RP_HUB_OPENING_ENGINE === 'webkit' ? webkit : chromium).launch({
         timeout:15000,
         ...(process.env.RP_HUB_OPENING_ENGINE === 'webkit' ? {} : {
@@ -50,6 +51,7 @@ async function inBrowser(mode, fn, record = false) {
         });
         await context.route('**/*', async route => {
             const url = new URL(route.request().url());
+            if (mode === 'slow-head' && url.hostname === 'unpkg.com') await new Promise(resolve => setTimeout(resolve, 5400));
             if (vendors[url.href]) {
                 const body = await fs.readFile(path.join(process.env.RP_HUB_VENDOR_DIR, vendors[url.href]));
                 return route.fulfill({ contentType:types['.js'], body });
@@ -64,10 +66,23 @@ async function inBrowser(mode, fn, record = false) {
             if (mode === 'slow-startup' && url.pathname === '/assets/js/local-opening.js') {
                 await new Promise(resolve => setTimeout(resolve, 650));
             }
+            if (url.pathname === '/assets/js/local-opening.js') {
+                if (mode === 'settings-slow' || mode === 'settings-skip') await new Promise(resolve => setTimeout(resolve, 5400));
+                if (mode === 'settings-failed') return route.fulfill({status:404,body:''});
+                if (mode === 'cpu-after-frame') await new Promise(resolve => setTimeout(resolve, 500));
+            }
+            if (url.pathname === '/assets/js/app.js') {
+                if (mode === 'slow-app-network') await new Promise(resolve => setTimeout(resolve, 5400));
+                if (mode === 'monitor-bound') return route.fulfill({contentType:types['.js'],body:''});
+            }
             const file = path.resolve(siteRoot, '.' + url.pathname);
             assert.ok(file.startsWith(siteRoot + path.sep));
             try {
-                const body = await fs.readFile(file);
+                let body = await fs.readFile(file);
+                if (mode === 'prepare-clock' && url.pathname === '/index.html') {
+                    body = Buffer.from(body.toString().replace('    if (globalThis.indexedDB) startOpening(overlay)',
+                        '    { const stop=performance.now()+2200; while(performance.now()<stop){} }\n    if (globalThis.indexedDB) startOpening(overlay)'));
+                }
                 return route.fulfill({ contentType:types[path.extname(file)] || 'application/octet-stream', body });
             } catch (_) {
                 return route.fulfill({ status:404 });
@@ -79,13 +94,30 @@ async function inBrowser(mode, fn, record = false) {
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(({ mode, mediaName }) => {
             window.qaOpening = { started:0, ended:0, fade:0, opened:0, startsInMs:[], quota:false, emptyVisible:false };
+            window.qaOpening.revoked = 0;
+            const revoke = URL.revokeObjectURL.bind(URL);
+            URL.revokeObjectURL = url => { window.qaOpening.revoked++; revoke(url); };
+            if (mode === 'no-observer') Object.defineProperty(window,'PerformanceObserver',{configurable:true,value:undefined});
+            const later = window.setTimeout.bind(window);
+            window.setTimeout = (callback, delay, ...args) => {
+                const player = document.querySelector('#local-opening.is-playing video');
+                if (mode.startsWith('watchdog-') && player && Math.abs(delay - (player.duration * 1000 + 650)) < 1) window.qaPlaybackWatchdog = callback;
+                return later(callback,delay,...args);
+            };
             const storeOpen = indexedDB.open.bind(indexedDB);
             indexedDB.open = (name, ...args) => {
-                if (name === mediaName) window.qaOpening.opened++;
-                return storeOpen(name, ...args);
+                if (name === mediaName) { window.qaOpening.opened++; if (mode === 'idb-failure' && location.pathname === '/index.html') throw new DOMException('Synthetic media read failure','UnknownError'); }
+                const request = storeOpen(name, ...args);
+                if (mode === 'hung-idb' && name === mediaName && location.pathname === '/index.html') {
+                    const setSuccess = Object.getOwnPropertyDescriptor(IDBRequest.prototype,'onsuccess').set;
+                    Object.defineProperty(request,'onsuccess',{set(handler){setSuccess.call(request,()=>request.result.close());}});
+                }
+                return request;
             };
+            window.qaOpening.mediaWrites = 0;
             const nativePut = IDBObjectStore.prototype.put;
             IDBObjectStore.prototype.put = function (...args) {
+                if (this.transaction.db.name === mediaName) window.qaOpening.mediaWrites++;
                 if (this.transaction.db.name === mediaName && window.qaOpening.quota) {
                     throw new DOMException('Synthetic write quota', 'QuotaExceededError');
                 }
@@ -156,6 +188,10 @@ async function inBrowser(mode, fn, record = false) {
                     if (node.classList.contains('is-playing') && !node.classList.contains('is-fading')) {
                         const start = Number(node.dataset.startedAt ?? (Number(node.dataset.deadline) - 400));
                         window.qaOpening.startsInMs.push(performance.now() - start);
+                        if (mode === 'cpu-after-frame' && !window.qaOpening.cpuInjected) {
+                            window.qaOpening.cpuInjected = true;
+                            later(() => { const stop=performance.now()+5400; while(performance.now()<stop){} }, 50);
+                        }
                     }
                     if (node.classList.contains('is-fading')) window.qaOpening.fade++;
                 }
@@ -529,6 +565,152 @@ async function testStartupRaces(clip, pass) {
     });
 }
 
+
+async function diagnosis(page) {
+    const dialog = await settings(page);
+    await dialog.getByText('本次开场诊断', {exact:true}).click();
+    return {dialog, report:await dialog.locator('[data-opening-diagnosis]').filter({hasText:/诊断 v4[\s\S]*chat-ready \d+/}).textContent()};
+}
+
+async function testInlineStartup(clip, pass) {
+    for (const mode of ['settings-slow','settings-failed']) {
+        await inBrowser(mode,async page => {
+            await seed(page,clip);
+            await openPage(page);
+            await visibleVideo(page);
+            await hide(page);
+            // Import UI is optional: diagnosis must work while it is unavailable.
+            const {dialog, report} = await diagnosis(page);
+            assert.match(report,/boot-enter 0[\s\S]*video-prepare-start \d+/);
+            assert.match(report,/settings-state (pending|load-error)/);
+            assert.equal(await dialog.getByRole('button',{name:'导入视频',exact:true}).isDisabled(),true);
+            await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+            await hide(page);
+            assert.equal((await traces(page)).ended,1);
+            assert.equal((await traces(page)).fade,1);
+            if (mode === 'settings-slow') {
+                await page.waitForFunction(()=>window.RPHubLocalOpening.diagnostics().includes('settings-state ready'));
+                const d = await settings(page);
+                await status(d,'已设置');
+                assert.equal((await traces(page)).started,1);
+                assert.equal(await d.getByRole('button',{name:'预览',exact:true}).isEnabled(),true);
+                const text = await page.evaluate(()=>RPHubLocalOpening.diagnostics());
+                const row = text.split('\n').find(x=>x.startsWith('resource settings'));
+                assert.match(row,/response-end [\d-]+.*eval-gap \d+/);
+                assert.match(text,/settings-eval-start [5-9]\d{3}/);
+                await fs.writeFile(path.join(out,'settings-slow-timeline.txt'),text+'\n');
+            }
+            pass.push('inline playback and fallback diagnosis survive independent settings: '+mode);
+        });
+    }
+    await inBrowser('settings-slow',async page => {
+        await seed(page,clip);await openPage(page);await visibleVideo(page);
+        const {dialog} = await diagnosis(page);
+        // Keep this dialog open until the delayed module upgrades it in place.
+        await status(dialog,'已设置');
+        assert.equal(await dialog.locator('details').evaluate(x=>x.open),true);
+        await select(dialog,clip);await status(dialog,'已保存在本机');
+        assert.equal((await traces(page)).started,1);
+        pass.push('a diagnosis dialog opened early upgrades to functioning import settings without restarting the opening');
+    });
+    await inBrowser('settings-skip',async page=>{
+        await seed(page,clip);await openPage(page);await visibleVideo(page);
+        await page.locator('#app').click({position:{x:10,y:300}});await hide(page);
+        await page.waitForFunction(()=>RPHubLocalOpening.diagnostics().includes('settings-state ready'));
+        assert.equal((await traces(page)).started,1);
+        assert.match(await page.evaluate(()=>RPHubLocalOpening.diagnostics()),/操作小家时取消/);
+        pass.push('trusted skip stays terminal after the delayed settings module arrives');
+    });
+    for (const mode of ['slow-head','slow-app-network','prepare-clock']) {
+        await inBrowser(mode,async page=>{
+            await seed(page,clip);
+            await page.goto(origin+'/index.html',{waitUntil:'domcontentloaded',timeout:15000});
+            await chatReady(page);await hide(page);
+            const {report}=await diagnosis(page);assert.match(report,/已播放/);
+            assert.equal((await traces(page)).started,1);
+            const at = label => Number(report.match(new RegExp('(?:^|\\n)'+label+' (\\d+)'))[1]);
+            assert.ok(at('first-frame')-at('video-prepare-start') < 1800);
+            assert.ok(Number(report.match(/video-prepare-duration (\d+)/)[1])<1800);
+            if(mode==='prepare-clock') assert.ok(at('video-prepare-start')>=2200);
+            if(mode==='slow-head') assert.ok(Number(report.match(/navigation · boot-enter (\d+)/)[1])>=5400);
+            await fs.writeFile(path.join(out,mode+'-v4-timeline.txt'),report+'\n');
+            pass.push('separate prepare clock with unchanged 1800ms budget: '+mode);
+        });
+    }
+    await inBrowser('cpu-after-frame',async page=>{
+        await seed(page,clip);
+        await page.goto(origin+'/index.html',{waitUntil:'domcontentloaded',timeout:15000});
+        await chatReady(page);await hide(page);
+        const {report}=await diagnosis(page);
+        assert.match(report,/已播放/);assert.doesNotMatch(report,/视频提前结束|播放未及时结束/);
+        assert.equal((await traces(page)).fade,1);
+        assert.equal((await traces(page)).revoked,1);
+        assert.ok(Number(report.match(/main-thread-delay · max (\d+)/)[1])>5000);
+        assert.ok(Number(report.match(/resource settings[^\n]*eval-gap (\d+)/)[1])>4000);
+        await fs.writeFile(path.join(out,'cpu-after-frame-timeline.txt'),report+'\n');
+        pass.push('a 5.4s long task is distinguished from download latency and a completed video fades once');
+    });
+    for(const mode of ['watchdog-ended','watchdog-timeout']) {
+        await inBrowser(mode,async page=>{
+            await seed(page,clip);await openPage(page);await visibleVideo(page);
+            await page.waitForFunction(()=>typeof window.qaPlaybackWatchdog==='function');
+            await page.evaluate(mode=>{
+                const video=document.querySelector('#local-opening video');
+                if(mode==='watchdog-ended') Object.defineProperty(video,'ended',{configurable:true,get:()=>true});
+                window.qaPlaybackWatchdog();
+                if(mode==='watchdog-ended') {
+                    video.dispatchEvent(new Event('ended'));
+                    video.dispatchEvent(new Event('ended'));
+                    window.qaPlaybackWatchdog();
+                }
+            },mode);
+            await hide(page);
+            const {report}=await diagnosis(page);
+            if(mode==='watchdog-ended') {assert.match(report,/已播放[\s\S]*ended-reconciled/);assert.equal((await traces(page)).fade,1);}
+            else {assert.match(report,/播放未及时结束/);assert.equal((await traces(page)).fade,0);}
+            assert.equal((await traces(page)).revoked,1);
+            await page.evaluate(()=>window.qaPlaybackWatchdog());
+            assert.equal((await traces(page)).revoked,1);
+            pass.push('watchdog/ended competition is idempotent: '+mode);
+        });
+    }
+    for(const mode of ['idb-failure','hung-idb','no-observer']) {
+        await inBrowser(mode,async page=>{
+            await seed(page,clip);await openPage(page);await hide(page);
+            if(mode==='hung-idb') await page.waitForFunction(()=>RPHubLocalOpening.diagnostics().includes('本次开场 · 读取视频超时'));
+            const {report}=await diagnosis(page);
+            assert.match(report,mode==='idb-failure'?/读取视频失败/:mode==='hung-idb'?/读取视频超时/:/已播放[\s\S]*long-tasks · unavailable/);
+            pass.push('independent app initialization and diagnosis: '+mode);
+        });
+    }
+    await inBrowser('normal',async page=>{
+        await seed(page,clip);await openPage(page);await hide(page);
+        const before=await page.evaluate(async()=>{
+            const row=await RPHubLocalOpening.savedMedia();
+            return {duration:row.duration,size:row.blob.size,type:row.blob.type,version:row.version,hash:[...new Uint8Array(await crypto.subtle.digest('SHA-256',await row.blob.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('')};
+        });
+        await page.addScriptTag({path:path.join(root,'assets/js/local-opening.js')});
+        const core=await page.locator('#local-opening-core').textContent();
+        await page.addScriptTag({content:core});
+        const after=await page.evaluate(async()=>{
+            const row=await RPHubLocalOpening.savedMedia();
+            return {duration:row.duration,size:row.blob.size,type:row.blob.type,version:row.version,hash:[...new Uint8Array(await crypto.subtle.digest('SHA-256',await row.blob.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('')};
+        });
+        assert.deepEqual(after,before);assert.equal((await traces(page)).started,1);assert.equal((await traces(page)).mediaWrites,0);
+        pass.push('re-evaluating startup/settings cannot replay and preserves the stored media record');
+    });
+    await inBrowser('monitor-bound',async page=>{
+        await seed(page);
+        await page.clock.install();
+        await page.goto(origin+'/index.html',{waitUntil:'domcontentloaded'});await hide(page);
+        await page.clock.fastForward(10100);
+        const samples=await page.evaluate(()=>Number(RPHubLocalOpening.diagnostics().match(/samples (\d+)/)[1]));
+        await page.clock.fastForward(5000);
+        assert.equal(await page.evaluate(()=>Number(RPHubLocalOpening.diagnostics().match(/samples (\d+)/)[1])),samples);
+        pass.push('diagnostic sampling stops after its bound even without app readiness');
+    });
+}
+
 async function recordLocal(file) {
     const video = await fs.readFile(file);
     await inBrowser('normal', async page => {
@@ -551,6 +733,11 @@ async function recordLocal(file) {
         const trace = await traces(page);
         assert.equal(trace.ended, 1);
         assert.equal(trace.fade, 1);
+        const detail = await settings(page);
+        await detail.getByText('本次开场诊断', {exact:true}).click();
+        const report = await detail.locator('[data-opening-diagnosis]').filter({hasText:/诊断 v4/}).textContent();
+        await detail.screenshot({path:path.join(out,'komodo-startup-diagnostics-v4.png')});
+        await fs.writeFile(path.join(out,'komodo-startup-diagnostics-v4.txt'),report+'\n');
         await page.waitForTimeout(450);
         const recording = page.video();
         await page.close();
@@ -581,10 +768,14 @@ async function run() {
         padding.write('free', 4, 'ascii');
         const clips = { normal, long, replacement, exactLimits:Buffer.concat([exact, padding]) };
         const pass = [];
-        await testSettings(clips, pass);
-        const trace = await testPlayback(clips, pass);
-        await testStartupFromPush(normal, pass);
-        await testStartupRaces(normal, pass);
+        let trace;
+        if (process.env.RP_HUB_OPENING_SUITE !== 'inline') {
+            await testSettings(clips, pass);
+            trace = await testPlayback(clips, pass);
+            await testStartupFromPush(normal, pass);
+            await testStartupRaces(normal, pass);
+        }
+        await testInlineStartup(normal, pass);
         const result = { passed:pass.length, cases:pass, normal:trace, networkRequests:0, syntheticOnly:true };
         await fs.writeFile(path.join(out, 'local-opening-regression.json'), JSON.stringify(result, null, 2) + '\n');
         console.log(JSON.stringify(result, null, 2));
