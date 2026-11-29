@@ -7,7 +7,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="assets/pwa/haishen-180.png">
     <meta name="apple-mobile-web-app-title" content="海神来信">
     <script src="assets/js/full-backup-gate.js"></script>
-    <link rel="preload" as="script" href="assets/js/local-opening.js?v=3">
+    <link rel="preload" as="script" href="assets/js/local-opening.js?v=4">
     <script src="assets/js/theme.js"></script>
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
@@ -87,23 +87,437 @@
         <video class="local-opening-settings__preview" aria-label="开场视频预览"
             muted playsinline disablepictureinpicture preload="none" hidden></video>
     </dialog>
-    <script>
-        (function () {
-            const opening = document.getElementById('local-opening');
-            opening.dataset.startedAt = String(performance.now());
-            const firstInteraction = new AbortController();
-            const skip = event => {
-                if (!event.isTrusted || !event.target?.closest?.('#app')) return;
-                opening.dataset.skip = '';
-                firstInteraction.abort();
+    <script id="local-opening-core">
+/* Device-local decoration. Media never enters the chat settings or backup stores. */
+(function () {
+    'use strict';
+
+    if (window.RPHubLocalOpening) return;
+    const overlay = document.getElementById('local-opening');
+    const dialog = document.getElementById('local-opening-settings');
+    if (!overlay) return;
+    const bootAt = performance.now();
+    overlay.dataset.startedAt = String(bootAt);
+
+    const MAX_BYTES = 5 * 1024 * 1024;
+    const MAX_SECONDS = 5;
+    const DATABASE = 'RPHubLocalOpening';
+    const STORE = 'media';
+    const entryKey = new URL('.', location.href).pathname;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const videoType = 'video/mp4';
+
+    function openStore(create) {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(DATABASE, 1);
+            let missing = false;
+            let blocked = false;
+            request.onupgradeneeded = () => {
+                if (create) request.result.createObjectStore(STORE);
+                else {
+                    missing = true;
+                    request.transaction.abort();
+                }
             };
-            for (const name of ['pointerdown', 'keydown']) {
-                document.addEventListener(name, skip, { capture: true, signal: firstInteraction.signal });
+            request.onblocked = () => {
+                blocked = true;
+                reject(new Error('Opening media database is busy'));
+            };
+            request.onerror = () => missing ? resolve(null) : reject(request.error);
+            request.onsuccess = () => {
+                const db = request.result;
+                if (blocked) db.close();
+                else resolve(db);
+            };
+        });
+    }
+
+    async function mediaTransaction(mode, action, create = false) {
+        const db = await openStore(create);
+        if (!db) return null;
+        try {
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(STORE, mode);
+                const request = action(tx.objectStore(STORE));
+                tx.oncomplete = () => resolve(request.result);
+                tx.onabort = () => reject(tx.error || request.error || new Error('Opening media transaction aborted'));
+            });
+        } finally {
+            db.close();
+        }
+    }
+
+    const savedMedia = () => mediaTransaction('readonly', store => store.get(entryKey));
+    const validDuration = seconds => Number.isFinite(seconds) && seconds > 0 && seconds <= MAX_SECONDS;
+    const validRecord = record => record?.version === 1 && record.blob instanceof Blob
+        && record.blob.type === videoType && record.blob.size > 0 && record.blob.size <= MAX_BYTES
+        && validDuration(record.duration);
+
+    const startupTrace = Object.create(null);
+    const CHAT_HANDOFF_MS = 1200;
+    let settingsState = 'pending';
+    let settingsEvalAt;
+    const mark = (label, at = performance.now()) => {
+        startupTrace[label] ??= Math.round(at - bootAt);
+        refreshDiagnosis();
+    };
+    startupTrace['boot-enter'] = 0;
+
+    function startupBlock(overlay) {
+        if (reducedMotion.matches) return 'reduced-motion';
+        if ('skip' in overlay.dataset) return 'interaction';
+        try {
+            return localStorage.getItem('rp_hub_full_backup_pending_v1') ? 'restore-pending' : '';
+        } catch (_) {
+            return 'storage-unavailable';
+        }
+    }
+
+    function releaseVideo(video, url) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        URL.revokeObjectURL(url);
+    }
+
+    let cancelOpening;
+    async function startOpening(overlay) {
+        const blocked = startupBlock(overlay);
+        if (blocked) {
+            startupTrace.result = blocked;
+            mark('closed');
+            return;
+        }
+        const prepareAt = performance.now();
+        const deadline = prepareAt + Number(overlay.dataset.startupBudget);
+        overlay.dataset.prepareStartedAt = String(prepareAt);
+        mark('video-prepare-start', prepareAt);
+        if (!Number.isFinite(deadline)) {
+            startupTrace.result = 'invalid-budget';
+            mark('closed');
+            return;
+        }
+
+        const video = overlay.querySelector('video');
+        const events = new AbortController();
+        const options = { signal:events.signal };
+        let phase = 'reading';
+        let record;
+        let url;
+        let frameRequest;
+        let playAccepted = false;
+        const startupTimeout = {
+            reading:'idb-timeout', 'waiting-visible':'visibility-timeout', starting:'first-frame-timeout'
+        };
+        let timer = setTimeout(() => hide(startupTimeout[phase]), deadline - performance.now());
+
+        function hide(reason) {
+            if (phase === 'closed') return;
+            startupTrace.exitPhase = phase;
+            startupTrace.readyState = video.readyState;
+            startupTrace.mediaMs = Math.round(video.currentTime * 1000);
+            phase = 'closed';
+            startupTrace.result = reason;
+            mark('closed');
+            events.abort();
+            clearTimeout(timer);
+            if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest);
+            overlay.hidden = true;
+            overlay.classList.remove('is-playing', 'is-fading');
+            if (url) releaseVideo(video, url);
+        }
+
+        cancelOpening = hide;
+
+        function reveal() {
+            if (phase !== 'starting' || !playAccepted || video.paused
+                || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
+            const blocked = startupBlock(overlay);
+            const expired = performance.now() >= deadline;
+            if (blocked || expired || !validDuration(video.duration)) {
+                hide(blocked || (expired ? 'first-frame-timeout' : 'duration'));
+                return;
             }
-            setTimeout(() => firstInteraction.abort(), Number(opening.dataset.startupBudget));
-        })();
+            if (document.visibilityState !== 'visible') {
+                hide('hidden');
+                return;
+            }
+            phase = 'playing';
+            mark('first-frame');
+            clearTimeout(timer);
+            overlay.classList.add('is-playing');
+            timer = setTimeout(() => {
+                if (phase !== 'playing') return;
+                mark('playback-watchdog');
+                // A long task can delay ended until after this timer is runnable.
+                if (!video.error && (video.ended || (validDuration(video.duration) && video.currentTime >= video.duration))) {
+                    mark('ended-reconciled');
+                    finish();
+                } else hide('playback-timeout');
+            }, video.duration * 1000 + 650);
+        }
+
+        async function playWhenVisible() {
+            if (phase !== 'waiting-visible' || document.visibilityState !== 'visible') return;
+            const blocked = startupBlock(overlay);
+            if (blocked || performance.now() >= deadline) {
+                hide(blocked || 'visibility-timeout');
+                return;
+            }
+            phase = 'starting';
+            try {
+                url = URL.createObjectURL(record.blob);
+                overlay.hidden = false;
+                video.muted = true;
+                video.playsInline = true;
+                video.src = url;
+                // Observe presentation for diagnosis, never gate visibility on this callback.
+                if (video.requestVideoFrameCallback) {
+                    frameRequest = video.requestVideoFrameCallback(() => {
+                        frameRequest = undefined;
+                        mark('presented-frame');
+                    });
+                }
+                mark('play-request');
+                await video.play();
+                if (phase !== 'starting') return;
+                mark('play-accepted');
+                playAccepted = true;
+                // Decoding can succeed before the browser schedules a presentation callback.
+                reveal();
+            } catch (error) {
+                if (phase === 'closed') return;
+                const name = error?.name;
+                startupTrace.playError = ['NotAllowedError', 'NotSupportedError', 'AbortError'].includes(name) ? name : 'Other';
+                hide('play-rejected');
+            }
+        }
+
+        function finish() {
+            if (['handoff', 'fading', 'closed'].includes(phase)) return;
+            if (phase !== 'playing' || reducedMotion.matches) {
+                hide('ended-before-display');
+                return;
+            }
+            mark('ended');
+            clearTimeout(timer);
+            phase = 'handoff';
+            if (performance.getEntriesByName('rphub-chat-startup-ready').length) fade();
+            else {
+                mark('handoff-wait');
+                // Keep the last frame briefly while chat renders; never hold initialization.
+                timer = setTimeout(() => fade(true), CHAT_HANDOFF_MS);
+            }
+        }
+
+        function fade(timedOut = false) {
+            if (phase !== 'handoff') return;
+            phase = 'fading';
+            clearTimeout(timer);
+            if (timedOut) mark('handoff-timeout');
+            mark('fade');
+            overlay.classList.add('is-fading');
+            timer = setTimeout(() => hide('played'), 300);
+        }
+
+        document.addEventListener('rphub-chat-startup-ready', () => fade(), options);
+        window.addEventListener('pagehide', () => hide('page-hidden'), options);
+        reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) hide('reduced-motion'); }, options);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') playWhenVisible();
+            else if (['starting', 'playing', 'handoff', 'fading'].includes(phase)) hide('hidden');
+        }, options);
+        for (const name of ['pointerdown', 'keydown']) {
+            document.addEventListener(name, event => {
+                if (event.isTrusted && event.target?.closest?.('#app')) {
+                    overlay.dataset.skip = '';
+                    hide('interaction');
+                }
+            }, { ...options, capture:true });
+        }
+        video.addEventListener('loadedmetadata', () => mark('metadata'), options);
+        video.addEventListener('loadeddata', () => { mark('decoded-frame'); reveal(); }, options);
+        video.addEventListener('playing', () => { mark('playing-event'); reveal(); }, options);
+        video.addEventListener('error', () => {
+            startupTrace.mediaError = video.error?.code;
+            hide('media-error');
+        }, options);
+        video.addEventListener('pause', () => { if (phase === 'playing' && !video.ended) hide('pause'); }, options);
+        // A stalled notification is not a terminal decoder error. The playback watchdog stays armed.
+        video.addEventListener('stalled', () => mark('stalled'), options);
+        video.addEventListener('ended', finish, options);
+        overlay.addEventListener('transitionend', event => {
+            if (event.target === overlay && event.propertyName === 'opacity' && phase === 'fading') hide('played');
+        }, options);
+
+        mark('idb-request');
+        try {
+            record = await savedMedia();
+        } catch (_) {
+            hide('idb-error');
+            return;
+        }
+        if (phase !== 'reading') return;
+        mark('idb-result');
+        if (!validRecord(record)) {
+            hide(record ? 'invalid-record' : 'no-video');
+            return;
+        }
+        if (performance.now() >= deadline) {
+            hide('idb-timeout');
+            return;
+        }
+        phase = 'waiting-visible';
+        if (document.visibilityState !== 'visible') mark('waiting-visible');
+        await playWhenVisible();
+    }
+
+    // Diagnostics remain available even if the independent settings script fails.
+    function resources() {
+        const files = [['settings', 'local-opening.js'], ['app', 'app.js'], ['runtime', 'runtime-services.js'],
+            ['data', 'data-services.js'], ['gate', 'full-backup-gate.js'], ['theme', 'tailwind-theme.js']];
+        const entries = performance.getEntriesByType('resource');
+        return files.flatMap(([label, file]) => {
+            const entry = entries.find(item => {
+                try {
+                    const url = new URL(item.name);
+                    return url.origin === location.origin && url.pathname.endsWith('/assets/js/' + file);
+                } catch (_) { return false; }
+            });
+            if (!entry) return [];
+            const at = value => Math.round(value - bootAt);
+            const gap = label === 'settings' && Number.isFinite(settingsEvalAt)
+                ? ` · eval-gap ${Math.round(settingsEvalAt - entry.responseEnd)}` : '';
+            return [`resource ${label} · start ${at(entry.startTime)} · response-start ${at(entry.responseStart)} · response-end ${at(entry.responseEnd)} · duration ${Math.round(entry.duration)}${gap}`];
+        });
+    }
+
+    const thread = { samples:0, maxLag:0, maxLagAt:0, longTasks:0, maxLongTask:0, longTasksSupported:false };
+    let lagTimer;
+    let observer;
+    let monitorStopped = false;
+    function stopMonitor() {
+        monitorStopped = true;
+        clearTimeout(lagTimer);
+        observer?.disconnect();
+    }
+    function monitorThread() {
+        const until = bootAt + 10000;
+        let previous = performance.now();
+        function tick() {
+            if (monitorStopped) return;
+            const now = performance.now();
+            const lag = Math.max(0, now - previous - 100);
+            thread.samples++;
+            if (lag > thread.maxLag) {
+                thread.maxLag = Math.round(lag);
+                thread.maxLagAt = Math.round(now - bootAt);
+            }
+            previous = now;
+            refreshDiagnosis();
+            if (now < until && !(startupTrace.closed !== undefined
+                && performance.getEntriesByName('rphub-chat-startup-ready').length)) {
+                lagTimer = setTimeout(tick, 100);
+            } else stopMonitor();
+        }
+        try {
+            if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+                observer = new PerformanceObserver(list => {
+                    for (const entry of list.getEntries()) {
+                        if (entry.startTime < bootAt) continue;
+                        thread.longTasks++;
+                        thread.maxLongTask = Math.max(thread.maxLongTask, Math.round(entry.duration));
+                    }
+                });
+                observer.observe({ type:'longtask', buffered:true });
+                thread.longTasksSupported = true;
+            }
+        } catch (_) { observer?.disconnect(); }
+        lagTimer = setTimeout(tick, 100);
+        window.addEventListener('pagehide', stopMonitor, { once:true });
+    }
+
+    function openingDiagnostics() {
+        const elapsed = performance.getEntriesByName('rphub-chat-startup-ready')[0]?.startTime;
+        const chatReady = Number.isFinite(elapsed) ? Math.round(elapsed - bootAt) : 'pending';
+        const reasons = {
+            'played':'已播放', 'no-video':'未设置视频', 'invalid-budget':'视频准备预算无效', 'startup-error':'开场启动异常',
+            'visibility-timeout':'页面未及时进入前台', 'first-frame-timeout':'视频首帧超时',
+            'idb-timeout':'读取视频超时', 'idb-error':'读取视频失败', 'play-rejected':'浏览器拒绝启动视频',
+            'media-error':'媒体解码失败', 'interaction':'操作小家时取消', 'reduced-motion':'已启用减少动态效果',
+            'hidden':'页面切到后台', 'page-hidden':'已离开页面', 'restore-pending':'等待资料恢复',
+            'storage-unavailable':'本地存储暂不可用', 'invalid-record':'本地视频记录无效',
+            'playback-timeout':'播放未及时结束', 'ended-before-display':'视频提前结束',
+            'duration':'视频时长不符合要求', 'pause':'播放暂停', 'unsupported':'本机视频存储不可用'
+        };
+        const { result, ...timing } = startupTrace;
+        const prepareEnd = startupTrace['first-frame'] ?? startupTrace.closed;
+        const prepareDuration = startupTrace['video-prepare-start'] === undefined ? 'n/a'
+            : prepareEnd === undefined ? 'pending' : prepareEnd - startupTrace['video-prepare-start'];
+        const navigation = performance.getEntriesByType('navigation')[0];
+        return [
+            `本次开场 · ${reasons[result] || result || '处理中'}`,
+            `诊断 v4 · 视频准备上限 ${overlay.dataset.startupBudget}ms · 聊天衔接上限 ${CHAT_HANDOFF_MS}ms`,
+            `前台 ${document.visibilityState} · PWA ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true} · 减少动态效果 ${reducedMotion.matches}`,
+            '毫秒（相对内联核心进入）；负数在核心之前。response-end 是下载完成，settings-eval-start 是设置脚本开始执行。',
+            `navigation · boot-enter ${Math.round(bootAt)} · response-end ${navigation ? Math.round(navigation.responseEnd) : 'n/a'}`,
+            ...Object.entries(timing).map(([label, value]) => `${label} ${value}`),
+            `video-prepare-duration ${prepareDuration}`,
+            `chat-ready ${chatReady}`,
+            `settings-state ${settingsState}`,
+            ...resources(),
+            `main-thread-delay · max ${thread.maxLag} · at ${thread.maxLagAt} · samples ${thread.samples}`,
+            `long-tasks · ${thread.longTasksSupported ? `count ${thread.longTasks} · max ${thread.maxLongTask}` : 'unavailable'}`,
+            'first-frame 为已解码播放状态，presented-frame 为帧回调；eval-gap 含解析与调度，延迟采样不等于具体脚本的 CPU 归因。'
+        ].join('\n');
+    }
+
+    function refreshDiagnosis() {
+        const node = dialog?.querySelector('[data-opening-diagnosis]');
+        if (node?.parentElement.open) node.textContent = openingDiagnostics();
+    }
+
+    window.RPHubLocalOpening = Object.freeze({
+        MAX_BYTES, MAX_SECONDS, videoType, entryKey, mediaTransaction, savedMedia,
+        validDuration, validRecord, releaseVideo,
+        diagnostics:openingDiagnostics,
+        settingsExecuting(at) {
+            if (['ready', 'executing'].includes(settingsState)) return false;
+            settingsState = 'executing';
+            settingsEvalAt = at;
+            mark('settings-eval-start', at);
+            return true;
+        },
+        settingsReady() { settingsState = 'ready'; mark('settings-ready'); },
+        settingsLoaded() { mark('settings-load-event'); },
+        settingsFailed() {
+            settingsState = 'load-error';
+            mark('settings-error');
+            if (dialog?.open) dialog.querySelector('[role="status"]').textContent = '视频设置暂未加载，仍可查看本次开场诊断。';
+        }
+    });
+    if (dialog && typeof dialog.showModal === 'function' && globalThis.indexedDB) {
+        const diagnosis = dialog.querySelector('[data-opening-diagnosis]');
+        diagnosis.parentElement.addEventListener('toggle', refreshDiagnosis);
+        document.addEventListener('click', event => {
+            if (settingsState === 'ready' || dialog.open || !event.target.closest?.('[data-open-local-opening]')) return;
+            dialog.querySelector('[role="status"]').textContent = '视频设置暂未加载，仍可查看本次开场诊断。';
+            dialog.showModal();
+        });
+        document.documentElement.classList.add('local-opening-ready');
+    }
+    mark('boot-ready');
+    monitorThread();
+    if (globalThis.indexedDB) startOpening(overlay).catch(() => {
+        if (cancelOpening) cancelOpening('startup-error');
+        else { overlay.hidden = true; startupTrace.result = 'startup-error'; mark('closed'); }
+    });
+    else { startupTrace.result = 'unsupported'; mark('closed'); }
+})();
     </script>
-    <script async src="assets/js/local-opening.js?v=3"></script>
+    <script async src="assets/js/local-opening.js?v=4"
+        onload="window.RPHubLocalOpening?.settingsLoaded()"
+        onerror="window.RPHubLocalOpening?.settingsFailed()"></script>
 
     <div id="app" v-cloak class="h-full flex flex-col md:flex-row relative"
         :class="{ 'app-native-fullscreen': isChatFullscreen, 'mobile-keyboard-active': isMobileKeyboardOpen }">
