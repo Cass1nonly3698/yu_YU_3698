@@ -8103,6 +8103,7 @@ const app = createApp({
         // Lifecycle
         let cottageController = null;
         const startupChatReady = ref(false);
+        const residenceRevision = () => [currentCharacter.value?.uuid,activeStoryBranchId.value,chatHistory.value.length,chatHistory.value.at(-1)?.id].join('|');
         const finishStartupChat = () => {
             if (startupChatReady.value) return;
             startupChatReady.value = true;
@@ -8293,6 +8294,13 @@ const app = createApp({
                     finishStartupChat();
                     return;
                 }
+                // The resident return is consumed when readiness changes. Preserve its scroll decision first.
+                const returning = window.RPHubResidenceReturn;
+                if (returning?.revision === residenceRevision() && Number.isSafeInteger(returning.renderLimit)) {
+                    chatRenderLimit.value = Math.max(CHAT_RENDER_INITIAL_LIMIT, Math.min(returning.renderLimit, chatHistory.value.length));
+                }
+                const resumeChatPosition = returning?.current?.view === 'chat' &&
+                    returning.revision === residenceRevision() && returning.current.scroll?.some(s => s.kind === 'chat');
                 finishStartupChat();
                 loadGlobalUiTemplateRuntimeForCharacter(char);
 
@@ -8313,7 +8321,7 @@ const app = createApp({
                     updateImageGenRegexState({ enableRegex: true });
                 }
 
-                await scrollChatToBottom();
+                if (!resumeChatPosition) await scrollChatToBottom();
             } else if (characters.value.length > 0) {
                 // Fallback to first character if no last active
                 selectCharacter(0).finally(finishStartupChat);
@@ -8627,9 +8635,24 @@ const app = createApp({
 
         const residenceNavigation = window.RPHubResidence.useNavigation({
             view:currentView,ready:startupChatReady,character:()=>currentCharacter.value,branch:()=>activeStoryBranchId.value,
-            revision:()=>[currentCharacter.value?.uuid,activeStoryBranchId.value,chatHistory.value.length,chatHistory.value.at(-1)?.id].join('|'),
+            revision:residenceRevision,renderLimit:()=>chatRenderLimit.value,
             draft:()=>userInput.value,setDraft:value=>{userInput.value=value;},switchBranch:switchStoryBranch
         });
+        // A BFCache return reloads through the existing recovery gate. Give that reload the normal
+        // one-use return token without touching a suspended page or restarting its opening on visibility.
+        const preserveCachedPage = () => {
+            if (!startupChatReady.value) return;
+            try {
+                if (localStorage.getItem('rp_hub_full_backup_pending_v1')) return;
+                const url = new URL(location.href);
+                const token = residenceNavigation.prepareReturn();
+                if (!token) return;
+                url.searchParams.set('an-return', token);
+                history.replaceState(history.state, '', url);
+            } catch (_) { /* The original recovery gate still owns the reload. */ }
+        };
+        onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
+        onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
         const isResidenceFunctionView = computed(()=>!['chat','study','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
@@ -8642,7 +8665,7 @@ const app = createApp({
             if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}
             if(isConversationBusy.value || isClassicBatchExtracting.value){showToast('请先结束聊天生成与记忆任务，再进入通信维护','warning');return;}
             try{if(!await saveData()){showToast('当前资料未能保存，已保留当前页面','error');return;}await flushPendingChatHistorySave();}catch(_){showToast('保存核对失败，已保留当前页面','error');return;}
-            const token=residenceNavigation.prepareReturn(),open=()=>{const url=new URL('push-test.html',location.href);if(token)url.searchParams.set('an-return',token);location.assign(url.href);};
+            const token=residenceNavigation.prepareReturn(),open=()=>{const url=new URL('push-test.html',location.href);if(token)url.searchParams.set('an-return',token);url.searchParams.set('entry','maintenance');location.assign(url.href);};
             if(!token&&userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入通信维护将离开当前页面。是否继续？',open);
             open();
         };

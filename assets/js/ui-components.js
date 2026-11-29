@@ -130,7 +130,7 @@
     };
     const prepareReturn=()=>{
       const token=ctx.view.value+'.'+crypto.randomUUID();
-      try{sessionStorage.setItem('an_residence_return_v1',JSON.stringify({token,createdAt:Date.now(),current:capture(ctx.view.value),stack:stack.value,chat:capture('chat'),revision:ctx.revision()}));return token;}catch(_){return null;}
+      try{sessionStorage.setItem('an_residence_return_v1',JSON.stringify({token,createdAt:Date.now(),current:capture(ctx.view.value),stack:stack.value,chat:capture('chat'),revision:ctx.revision(),renderLimit:ctx.renderLimit?.()}));return token;}catch(_){return null;}
     };
     const resume=async()=>{
       const saved=window.RPHubResidenceReturn;if(!saved)return;
