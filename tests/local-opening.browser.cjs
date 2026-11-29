@@ -274,10 +274,10 @@ const visibleVideo = page => page.waitForFunction(() => document.querySelector('
 
 async function settings(page) {
     await page.evaluate(() => {
-        document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView = 'settings';
+        document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView = 'opening';
     });
-    await page.getByRole('button', { name:'设置本机开场视频' }).click({ timeout:deadline });
-    return page.getByRole('dialog', { name:'本机开场视频' });
+    await page.locator('[data-open-local-opening]').first().click({ timeout:deadline });
+    return page.locator('#local-opening-settings');
 }
 
 async function status(dialog, pattern) {

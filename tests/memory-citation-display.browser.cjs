@@ -53,7 +53,7 @@ async function run() {
         async function ready(){await page.waitForFunction(()=>document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy?.startupChatReady);await page.waitForFunction(()=>[...document.querySelectorAll('iframe.executable-html-frame')].length===2 && [...document.querySelectorAll('iframe.executable-html-frame')].every(frame=>{const chip=frame.contentDocument?.querySelector('.memory-cite');return chip && chip.textContent!=='?';}));}
         async function setView(view){await page.evaluate(view=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView=view,view);}
         async function toggle(value){
-            await setView('settings');
+            await setView('reading');
             if(await page.getByRole('checkbox',{name:'显示正文记忆引用',exact:true}).isChecked()!==value) await page.getByText('显示正文记忆引用',{exact:true}).click();
             await page.waitForFunction(value=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.settings.showMemoryCitations===value,value);
             // A reload checks persistence only after the asynchronous preference transaction commits.
