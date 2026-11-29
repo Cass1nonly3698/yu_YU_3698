@@ -52,7 +52,17 @@ async function run() {
         },raw);
         async function ready(){await page.waitForFunction(()=>document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy?.startupChatReady);await page.waitForFunction(()=>[...document.querySelectorAll('iframe.executable-html-frame')].length===2 && [...document.querySelectorAll('iframe.executable-html-frame')].every(frame=>{const chip=frame.contentDocument?.querySelector('.memory-cite');return chip && chip.textContent!=='?';}));}
         async function setView(view){await page.evaluate(view=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView=view,view);}
-        async function toggle(value){await setView('settings');if(await page.getByRole('checkbox',{name:'显示正文记忆引用',exact:true}).isChecked()!==value) await page.getByText('显示正文记忆引用',{exact:true}).click();await page.waitForFunction(value=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.settings.showMemoryCitations===value,value);}
+        async function toggle(value){
+            await setView('settings');
+            if(await page.getByRole('checkbox',{name:'显示正文记忆引用',exact:true}).isChecked()!==value) await page.getByText('显示正文记忆引用',{exact:true}).click();
+            await page.waitForFunction(value=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.settings.showMemoryCitations===value,value);
+            // A reload checks persistence only after the asynchronous preference transaction commits.
+            await page.waitForFunction(async value=>{
+                const db=await new Promise(resolve=>{const r=indexedDB.open('RPHubDB');r.onsuccess=()=>resolve(r.result);});
+                const saved=await new Promise(resolve=>{const tx=db.transaction('store');const r=tx.objectStore('store').get('rp_hub_chat_preferences_v2');tx.oncomplete=()=>resolve(r.result);});
+                db.close();return saved?.showMemoryCitations===value;
+            },value);
+        }
         async function state(){return page.evaluate(()=>{
             const root=document.querySelector('#app');
             const read=doc=>({chips:[...doc.querySelectorAll('.memory-cite')].map(x=>getComputedStyle(x).display),underlines:[...doc.querySelectorAll('.memory-cite-text')].map(x=>getComputedStyle(x).textDecorationLine)});
