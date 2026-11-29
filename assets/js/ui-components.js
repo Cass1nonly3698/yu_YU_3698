@@ -88,7 +88,7 @@
         </template>
         <template v-else-if="view==='worlds'"><p class="room-note">🪼：今天要漂去哪个宇宙呀？</p>
           <p v-if="!character" class="an-empty-world">请先从机密室的老公档案选择角色。</p>
-          <template v-else><h2 class="world-group-label">主线</h2><article class="world-row main"><button class="world-open" :disabled="busy||!main" @click="$emit('enter','main')"><span class="world-mark" v-html="icon('home')"></span><span class="world-copy"><h3>{{ main?.name||'主线' }}</h3><p>主线聊天</p></span></button><span class="world-current">{{ activeId==='main'?'当前':'进入' }}</span></article>
+          <template v-else><h2 class="world-group-label">主线</h2><button type="button" class="world-row main an-main-world-open" :disabled="busy||!main" @click="$emit('enter','main')"><span class="world-open"><span class="world-mark" v-html="icon('home')"></span><span class="world-copy"><h3>{{ main?.name||'主线' }}</h3><p>主线聊天</p></span></span><span class="world-current">{{ activeId==='main'?'当前':'进入' }}</span></button>
           <h2 class="world-group-label branches">支线</h2><div id="world-list"><article v-for="b in side" :key="b.id" class="world-row branch-card"><button class="world-open" :disabled="busy" @click="$emit('enter',b.id)"><span class="world-copy"><h3>{{ b.name }}</h3><p>来自{{ parentName(b) }}{{ activeId===b.id?' · 当前':'' }}</p></span></button><button class="more-world" :disabled="busy" @click="$emit('manage',b.id)" :aria-label="'管理'+b.name" v-html="icon('more')"></button></article></div>
           <button class="new-world" :disabled="busy" @click="$emit('create')"><span v-html="icon('plus')"></span>开启新的世界</button><p class="world-safety">各分支保留各自的聊天进度与记忆。</p></template>
         </template>
@@ -1088,7 +1088,7 @@
         },
         template: `
             <modal-shell :show="show" overlay-class="z-50 p-3 sm:p-4"
-                    panel-class="model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden">
+                    :panel-class="['model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden', { 'an-chat-model-picker': target === 'quickModels' }]">
                     <section class="flex min-h-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
                         @keydown.esc.stop="$emit('close')">
                         <div class="model-selector-heading flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 sm:px-5">
