@@ -1,3 +1,193 @@
+/* Residence presentation and transient UI navigation. Business records remain owned by the original app handlers. */
+(function(){'use strict';
+  const icons={
+    menu:'<path d="M4 7h16M4 12h16M4 17h10"/>',
+    home:'<path d="m3 10 9-7 9 7M5 9v11h14V9M9 20v-7h6v7"/>',
+    pin:'<path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+    book:'<path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1m0-15c3-2 6-2 9-1v15c-3-1-6-1-9 1V5Z"/><path d="M6 7h3M6 10h3m6-3h3m-3 3h3"/>',
+    orbit:'<ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-32 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(55 12 12)"/><circle cx="12" cy="12" r="1.8"/>',
+    lock:'<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/>',
+    close:'<path d="m6 6 12 12M18 6 6 18"/>',
+    right:'<path d="m9 5 7 7-7 7"/>',down:'<path d="m5 9 7 7 7-7"/>',check:'<path d="m5 12 4 4L19 6"/>',
+    shell:'<path d="M12 20c-3 0-7-3-8.5-7C1 7 5 3 8 5c1-4 7-4 8 0 3-2 7 2 4.5 8-1.5 4-5.5 7-8.5 7Z"/><path d="m12 20-5-12m5 12V5m0 15 5-12M8 21h8"/>',
+    paperclip:'<path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2m-6 12 8-8"/>',
+    photo:'<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8" cy="8" r="1.5"/><path d="m3 16 5-5 4 4 4-4 5 5"/>',
+    letter:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6m-16 10 5-5m11 5-5-5"/>',
+    document:'<path d="M5 3h9l5 5v13H5V3Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/>',
+    branch:'<circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-3c0-6 12-1 12-7"/>',
+    sliders:'<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h3m4 0h11M7 3v6m6 0v6m-7 0v6"/>',
+    up:'<path d="M12 19V5m-6 6 6-6 6 6"/>',more:'<circle cx="5" cy="12" r=".7"/><circle cx="12" cy="12" r=".7"/><circle cx="19" cy="12" r=".7"/>',
+    sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    sunset:'<path d="M3 18h18M5 14a7 7 0 1 1 14 0M12 2v2M3 7l2 2m16-2-2 2M7 21h10"/>',
+    moon:'<path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>',
+    clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+    palette:'<path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.6-3.2 1.6 1.6 0 0 1 1.3-2.5H18A4 4 0 0 0 22 11a10 10 0 0 0-10-8Z"/><circle cx="7" cy="9" r=".8"/><circle cx="11" cy="7" r=".8"/><circle cx="16" cy="8" r=".8"/><circle cx="6" cy="14" r=".8"/>',
+    calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h3m4 0h3"/>',
+    leaf:'<path d="M20 3C8 2 2 8 5 16c8 5 16-1 15-13ZM4 21 16 8m-5 5v-4m0 4h4"/>',
+    album:'<rect x="5" y="3" width="16" height="18" rx="3"/><path d="M5 7H2m3 5H2m3 5H2m6-1 4-4 3 3 3-2"/><circle cx="11" cy="8" r="1"/>',
+    cabinet:'<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 12h16M10 7h4m-4 10h4"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',edit:'<path d="m15 4 5 5M4 20l4-1L21 6l-4-4L4 15l-1 6Z"/>',
+    trash:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M9 10v7m6-7v7"/>',
+    person:'<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+    people:'<circle cx="9" cy="7" r="3.5"/><path d="M2 21v-3a7 7 0 0 1 14 0v3m1-17a3.5 3.5 0 0 1 0 7m2 4a6 6 0 0 1 3 5"/>',
+    settings:'<path d="m9 3-1 3-3 1-2 4 2 3v4l4 2 3-2 3 2 4-2v-4l2-3-2-4-3-1-1-3Z"/><circle cx="12" cy="11" r="3"/>',
+    key:'<circle cx="8" cy="9" r="5"/><path d="m12 13 8 8m-4-4 3-3m-6 0 3-3"/>',
+    memory:'<path d="M9 3a4 4 0 0 0-4 4 4 4 0 0 0-2 7 4 4 0 0 0 4 6h2m6-17a4 4 0 0 1 4 4 4 4 0 0 1 2 7 4 4 0 0 1-4 6h-2M9 3v18m6-18v18M5 9h4m6 5h5M5 16h4m6-9h4"/>',
+    layout:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-11 0v11"/>',
+    stats:'<path d="M4 20V9m6 11V4m6 16v-7m6 7H2"/>',
+    tools:'<path d="m15 4 2 4 4 1a6 6 0 0 1-8 7l-7 6-4-4 7-7a6 6 0 0 1 6-7Z"/>',
+    signal:'<path d="M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M4 4a11 11 0 0 0 0 16m16-16a11 11 0 0 1 0 16m-8-9v10"/><circle cx="12" cy="8" r="2"/>',
+    fullscreen:'<path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/>',
+    play:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4Z"/>',
+    grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
+    refresh:'<path d="M20 8a8 8 0 1 0 0 8m0-13v5h-5"/>',
+    type:'<path d="M3 5h18M12 5v16m-4 0h8"/>',
+    code:'<path d="m7 6-5 6 5 6m10-12 5 6-5 6m-7 3 4-18"/>',
+    download:'<path d="M12 3v12m-5-5 5 5 5-5M3 17v4h18v-4"/>',
+    'fish-pair':'<path d="M3 7c3.4-4.8 8.3-4.8 12 0-3.7 4.8-8.6 4.8-12 0ZM15 7l5-3v6l-5-3ZM9 17c2-3 5.1-3 7.5 0-2.4 3-5.5 3-7.5 0ZM16.5 17l3.5-2.5v5l-3.5-2.5Z"/><path d="M6.5 6.8h.01M11.5 16.8h.01"/>',
+    'male-outline':'<circle cx="12" cy="4" r="2"/><path d="M8 21v-8H6V9a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v4h-2v8m-4-8v8"/>',
+    'female-outline':'<circle cx="12" cy="4" r="2"/><path d="M9 7h6l4 10H5L9 7ZM10 17v4m4-4v4"/>',
+    chip:'<rect x="7" y="7" width="10" height="10" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".6"/><path d="M9 3v4m6-4v4M9 17v4m6-4v4M3 9h4m-4 6h4m10-6h4m-4 6h4"/>',
+    bookshelf:'<path d="M3 4v17M21 4v17M3 12h18M3 20h18M6 5h3v7H6V5ZM12 5l3-1 2 7-3 1-2-7ZM6 15h4v5H6v-5Zm7 0h4v5h-4v-5Z"/>',
+    toolbox:'<rect x="3" y="8" width="18" height="13" rx="2.5"/><path d="M8 8V5h8v3M3 13h18M10 13v3h4v-3"/>',
+    shield:'<path d="m12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6l9-4Z"/><path d="m8 12 3 3 5-6"/>'
+  };
+  const icon=(name,cls='')=>`<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">${icons[name]||icons.document}</svg>`;
+  const rooms=[{id:'home',view:'chat',name:'家',icon:'home',sub:'🐚：海神大人等你回家啦！'},{id:'study',view:'study',name:'书房',icon:'book',sub:'🐙：八只手都在帮你整理回忆！'},{id:'worlds',view:'worlds',name:'平行世界',icon:'orbit',sub:'🪼：今天要漂去哪个宇宙呀？'},{id:'secret',view:'secret',name:'机密室',icon:'lock',sub:'🦀：誓死守护海神海后的财产安全！'}];
+  const navigationTemplate=`
+    <transition name="app-navigation" @after-leave="restoreFocus">
+      <div v-if="open" class="app-navigation-layer an-navigation-layer" @click.self="$emit('close')" @keydown.esc.stop.prevent="$emit('close')" @keydown="trapFocus">
+        <section ref="panel" id="app-navigation-panel" class="an-navigation drawer" role="dialog" aria-modal="true" aria-label="岸的一级导航" tabindex="-1">
+          <button type="button" class="icon-button close-drawer" @click="$emit('close')" aria-label="收起导航" v-html="residenceIcon('close')"></button>
+          <header class="drawer-brand"><h1>岸</h1><p>Home sweet home ♡</p></header>
+          <nav class="room-navigation" aria-label="四个生活空间">
+            <button v-for="r in residenceRooms" :key="r.view" type="button" :class="['nav-room',r.id]" :aria-current="r.view===currentView?'page':null" @click="selectView(r.view)">
+              <span class="nav-icon-slot" aria-hidden="true" v-html="residenceIcon(r.icon,'nav-main-icon')"></span><span class="nav-copy"><h2>{{ r.name }}</h2><p>{{ r.sub }}</p></span><span class="an-nav-arrow" v-html="residenceIcon('right','chevron')"></span>
+            </button>
+          </nav>
+        </section>
+      </div>
+    </transition>`;
+  const ResidenceSpaces={
+    props:{view:String,branches:{type:Array,default:()=>[]},activeId:String,character:Object,busy:Boolean},
+    emits:['back','entry','enter','manage','create'],
+    setup(props){return {icon,studyItems:[['letter','书信匣'],['album','回忆相册'],['fish-pair','成长手记'],['cabinet','档案柜']],
+      main:Vue.computed(()=>props.branches.find(b=>b.id==='main')),side:Vue.computed(()=>props.branches.filter(b=>b.id!=='main')),
+      parentName:b=>props.branches.find(p=>p.id===b.parentId)?.name||'主线',
+      groups:[{title:'住宅设置',items:[['type','阅读与显示','reading'],['clock','现实时间','time'],['play','玄关视频','opening']]},
+        {title:'夫妻档案',items:[['male-outline','老公档案','characters'],['female-outline','老婆档案','persona']]},
+        {title:'对话管理',items:[['chip','模型与 API','models'],['bookshelf','记忆与来源','memory'],['book','世界书','worldinfo'],['sliders','预设','presets'],['layout','UI 模板','uitemplates'],['code','正则脚本','regex'],['stats','用量统计','usage'],['toolbox','工具','tools']]}],
+      more:[['signal','通信维护','maintenance'],['fullscreen','会话与显示管理','session'],['grid','广场','square'],['person','角色卡生成','generator'],['document','独立小说生成','novel']]};},
+    template:`<section :class="['an-residence-page','page',view]">
+      <header class="app-topbar"><button type="button" class="icon-button an-back" @click="$emit('back')" aria-label="返回上一页" v-html="icon('right')"></button><h1>{{ view==='study'?'书房':view==='worlds'?'平行世界':'机密室' }}</h1><span class="topbar-blank" aria-hidden="true"></span></header>
+      <div class="page-scroll">
+        <template v-if="view==='study'"><p class="room-note">🐙：八只手都在帮你整理回忆！</p>
+          <article class="calendar-feature" aria-label="夫妻日历，未开放"><header class="calendar-heading"><span class="an-calendar-icon" v-html="icon('calendar')"></span><h2>夫妻日历</h2><span class="unavailable">未开放</span></header><div class="calendar-area" aria-hidden="true"><div class="calendar-week"><span v-for="day in ['一','二','三','四','五','六','日']">{{ day }}</span></div><div class="calendar-empty"><span v-for="n in 7"></span></div></div><p class="calendar-caption">日历展示区域 · 暂未开放</p></article>
+          <div class="planned-list"><article v-for="item in studyItems" :key="item[1]" class="planned-item" :aria-label="item[1]+'，未开放'"><span class="an-planned-icon" v-html="icon(item[0])"></span><h3>{{ item[1] }}</h3><span class="unavailable">未开放</span></article></div>
+        </template>
+        <template v-else-if="view==='worlds'"><p class="room-note">🪼：今天要漂去哪个宇宙呀？</p>
+          <p v-if="!character" class="an-empty-world">请先从机密室的老公档案选择角色。</p>
+          <template v-else><h2 class="world-group-label">主线</h2><article class="world-row main"><button class="world-open" :disabled="busy||!main" @click="$emit('enter','main')"><span class="world-mark" v-html="icon('home')"></span><span class="world-copy"><h3>{{ main?.name||'主线' }}</h3><p>主线聊天</p></span></button><span class="world-current">{{ activeId==='main'?'当前':'进入' }}</span></article>
+          <h2 class="world-group-label branches">支线</h2><div id="world-list"><article v-for="b in side" :key="b.id" class="world-row branch-card"><button class="world-open" :disabled="busy" @click="$emit('enter',b.id)"><span class="world-copy"><h3>{{ b.name }}</h3><p>来自{{ parentName(b) }}{{ activeId===b.id?' · 当前':'' }}</p></span></button><button class="more-world" :disabled="busy" @click="$emit('manage',b.id)" :aria-label="'管理'+b.name" v-html="icon('more')"></button></article></div>
+          <button class="new-world" :disabled="busy" @click="$emit('create')"><span v-html="icon('plus')"></span>开启新的世界</button><p class="world-safety">各分支保留各自的聊天进度与记忆。</p></template>
+        </template>
+        <template v-else><p class="room-note">🦀：誓死守护海神海后的财产安全！</p><button class="vault" @click="$emit('entry','vault')"><span class="an-vault-icon" v-html="icon('lock')"></span><span><h3>保险柜</h3><p>完整加密备份与恢复</p></span><span class="an-vault-arrow" v-html="icon('right')"></span></button>
+          <section v-for="group in groups" :key="group.title" class="secret-group"><h3>{{ group.title }}</h3><div class="secret-list"><button v-for="item in group.items" :key="item[2]" class="setting-row" @click="$emit('entry',item[2])" :data-an-entry="item[2]" :data-open-local-opening="item[2]==='opening'?'':null"><span class="an-setting-icon" v-html="icon(item[0])"></span><span class="row-label">{{ item[1] }}</span><span class="an-row-arrow" v-html="icon('right')"></span></button></div></section>
+          <details class="settings-details"><summary>更多工具 <span v-html="icon('down')"></span></summary><button v-for="item in more" :key="item[2]" class="setting-row" @click="$emit('entry',item[2])" :data-an-entry="item[2]"><span class="an-setting-icon" v-html="icon(item[0])"></span><span class="row-label">{{ item[1] }}</span><span class="an-row-arrow" v-html="icon('right')"></span></button><p class="an-attribution">基于 <a href="https://github.com/STA1N156/RP-Hub" target="_blank" rel="noopener">RP-Hub · STA1N156</a> · <a href="LICENSE" target="_blank">CC BY-NC 4.0</a></p></details>
+        </template>
+      </div>
+    </section>`
+  };
+  const ResidenceThemeControl={setup(){const dark=Vue.ref(window.RPHubTheme.current==='dark');const sync=e=>dark.value=e.detail==='dark';Vue.onMounted(()=>window.addEventListener('rphub-theme-change',sync));Vue.onBeforeUnmount(()=>window.removeEventListener('rphub-theme-change',sync));return {dark,toggle:()=>window.RPHubTheme.set(dark.value?'light':'dark')};},template:`<label class="settings-toggle-row"><span>浅色／深色主题</span><span class="relative inline-flex flex-none items-center"><input type="checkbox" role="switch" class="settings-toggle-input sr-only" :checked="dark" :aria-checked="dark" aria-label="夜间模式" @change="toggle"><span class="settings-toggle" aria-hidden="true"></span></span></label>`};
+  // Route state is transient UI state; records and editors remain owned by the app.
+  const residenceModalState=Vue.ref(false);
+  const useNavigation = ctx => {
+    const {ref,computed,watch,nextTick,onMounted,onBeforeUnmount}=Vue;
+    const stack=ref([]);let restoring=false;
+    const scrollables=()=>[...document.querySelectorAll('.app-main .management-view,.app-main .page-scroll,.app-main .cottage-message-scroll')].filter(e=>e.getClientRects().length);
+    const capture=view=>({view,disclosures:view==='secret'?[...document.querySelectorAll('.app-main .settings-details')].filter(e=>e.getClientRects().length).map(e=>e.open):[],scroll:scrollables().map(e=>({kind:e.classList.contains('cottage-message-scroll')?'chat':e.classList.contains('page-scroll')?'space':'function',top:e.scrollTop,left:e.scrollLeft})),
+      ...(view==='chat'?{character:ctx.character()?.uuid,branch:ctx.branch(),draft:ctx.draft()}:{} )});
+    const restoreScroll=async snapshot=>{await nextTick();[...document.querySelectorAll('.app-main .settings-details')].filter(e=>e.getClientRects().length).forEach((e,i)=>{if(typeof snapshot.disclosures?.[i]==='boolean')e.open=snapshot.disclosures[i];});await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+      for(const state of snapshot.scroll||[]){const e=scrollables().find(el=>(el.classList.contains('cottage-message-scroll')?'chat':el.classList.contains('page-scroll')?'space':'function')===state.kind);if(e){e.scrollTop=state.top;e.scrollLeft=state.left;}}
+    };
+    watch(ctx.view,(_to,from)=>{if(!restoring&&from)stack.value=[...stack.value.slice(-39),capture(from)];},{flush:'pre'});
+    const back=async()=>{
+      if(restoring||residenceModalState.value)return;
+      const snapshot=stack.value.pop()||{view:ctx.view.value==='secret'?'chat':'secret',scroll:[]};restoring=true;
+      try{
+        if(snapshot.view==='chat'&&snapshot.character===ctx.character()?.uuid){
+          if(snapshot.branch&&snapshot.branch!==ctx.branch()){await ctx.switchBranch(snapshot.branch);if(snapshot.branch!==ctx.branch()){stack.value.push(snapshot);return;}}
+          ctx.setDraft(snapshot.draft||'');
+        }
+        ctx.view.value=snapshot.view;await restoreScroll(snapshot);
+      }finally{restoring=false;}
+    };
+    const resumeCurrentChat=async()=>{
+      const source=stack.value.at(-1);
+      if(ctx.view.value!=='worlds'||source?.view!=='chat'||source.character!==ctx.character()?.uuid||source.branch!==ctx.branch())return false;
+      await back();return ctx.view.value==='chat';
+    };
+    const prepareReturn=()=>{
+      const token=ctx.view.value+'.'+crypto.randomUUID();
+      try{sessionStorage.setItem('an_residence_return_v1',JSON.stringify({token,createdAt:Date.now(),current:capture(ctx.view.value),stack:stack.value,chat:capture('chat'),revision:ctx.revision()}));return token;}catch(_){return null;}
+    };
+    const resume=async()=>{
+      const saved=window.RPHubResidenceReturn;if(!saved)return;
+      restoring=true;
+      try{
+        const sameSession=saved.revision===ctx.revision(),chat=saved.chat;if(sameSession&&chat?.character===ctx.character()?.uuid){if(chat.branch&&chat.branch!==ctx.branch())await ctx.switchBranch(chat.branch);ctx.setDraft(chat.draft||'');}
+        stack.value=Array.isArray(saved.stack)?saved.stack.slice(-40).map(s=>!sameSession&&s.view==='chat'?{view:'chat',scroll:[]}:s):[];
+        ctx.view.value=saved.current.view;await restoreScroll(saved.current);
+      }finally{restoring=false;delete window.RPHubResidenceReturn;}
+    };
+    onMounted(()=>{window.addEventListener('an-residence-back',back);watch(ctx.ready,ready=>{if(ready)resume();},{immediate:true});});
+    onBeforeUnmount(()=>window.removeEventListener('an-residence-back',back));
+    return {back,resumeCurrentChat,prepareReturn,depth:computed(()=>stack.value.length)};
+  };
+  const FloatingNavigation={
+    props:{view:String,position:Object,blocked:Boolean},emits:['open','move'],
+    setup(props,{emit}){
+      const {ref,computed,watch,onMounted,onBeforeUnmount}=Vue;
+      const button=ref(null),x=ref(4),y=ref(0),dragging=ref(false),modal=residenceModalState;let gesture=null,suppressUntil=0,observer,raf=0;const frameObservers=new Map();
+      const pref=()=>({edge:props.position?.edge==='right'?'right':'left',ratio:Number.isFinite(props.position?.ratio)?Math.max(.08,Math.min(.92,props.position.ratio)):.68});
+      const bounds=()=>{
+        const v=window.visualViewport,s=button.value&&getComputedStyle(button.value),n=k=>Math.max(0,parseFloat(s?.getPropertyValue(k))||0),left=v?.offsetLeft||0,top=v?.offsetTop||0,w=v?.width||innerWidth,h=v?.height||innerHeight;
+        return {left:left+4+n('--an-safe-left'),right:left+w-48-n('--an-safe-right'),top:top+Math.max(60,12+n('--an-safe-top')),bottom:top+h-44-Math.max(20,n('--an-safe-bottom')),height:h,offsetTop:top};
+      };
+      const place=()=>{if(gesture)return;const b=bounds(),p=pref();x.value=p.edge==='left'?b.left:b.right;const wanted=Math.max(b.top,Math.min(b.bottom,b.offsetTop+b.height*p.ratio-22));
+        const controls=[...document.querySelectorAll('.app-main button,.app-main a[href],.app-main input,.app-main select,.app-main textarea')].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect());
+        const free=top=>!controls.some(r=>Math.min(x.value+38,r.right)-Math.max(x.value+6,r.left)>8&&Math.min(top+38,r.bottom)-Math.max(top+6,r.top)>8);
+        const candidates=[0,-48,48,-96,96,-144,144,-192,192].map(d=>Math.max(b.top,Math.min(b.bottom,wanted+d)));y.value=candidates.find(free)??wanted;
+      };
+      const persist=()=>{const b=bounds();emit('move',{edge:x.value<(b.left+b.right)/2?'left':'right',ratio:Math.round(Math.max(.08,Math.min(.92,(y.value+22-b.offsetTop)/b.height))*10000)/10000});};
+      const down=e=>{if(e.button!==0||gesture)return;gesture={id:e.pointerId,startX:e.clientX,startY:e.clientY,x:x.value,y:y.value};suppressUntil=0;button.value.setPointerCapture(e.pointerId);e.stopPropagation();};
+      const move=e=>{if(!gesture||gesture.id!==e.pointerId)return;const dx=e.clientX-gesture.startX,dy=e.clientY-gesture.startY;if(!dragging.value&&Math.hypot(dx,dy)<8)return;dragging.value=true;e.preventDefault();e.stopPropagation();const b=bounds();x.value=Math.max(b.left,Math.min(b.right,gesture.x+dx));y.value=Math.max(b.top,Math.min(b.bottom,gesture.y+dy));};
+      const up=e=>{if(!gesture||gesture.id!==e.pointerId)return;const moved=dragging.value;gesture=null;dragging.value=false;if(button.value.hasPointerCapture(e.pointerId))button.value.releasePointerCapture(e.pointerId);if(moved){e.preventDefault();e.stopPropagation();suppressUntil=performance.now()+500;const b=bounds();x.value=x.value<(b.left+b.right)/2?b.left:b.right;persist();}};
+      const cancel=()=>{if(!gesture)return;gesture=null;dragging.value=false;suppressUntil=performance.now()+500;place();};
+      const click=e=>{e.stopPropagation();if(performance.now()<suppressUntil||dragging.value){e.preventDefault();return;}emit('open');};
+      const key=e=>{if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const b=bounds();if(e.key==='ArrowLeft')x.value=b.left;if(e.key==='ArrowRight')x.value=b.right;if(e.key==='ArrowUp')y.value=Math.max(b.top,y.value-32);if(e.key==='ArrowDown')y.value=Math.min(b.bottom,y.value+32);persist();};
+      const swallowClick=e=>{if(performance.now()<suppressUntil&&e.detail>0){e.preventDefault();e.stopImmediatePropagation();suppressUntil=0;}};
+      const resetClick=()=>{if(!gesture)suppressUntil=0;};
+      const scan=()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(()=>{
+        const frames=[...document.querySelectorAll('iframe[data-an-independent-tool],iframe.an-maintenance-frame')].filter(e=>e.getClientRects().length),documents=[document];
+        for(const [frame,entry]of frameObservers)if(!frames.includes(frame)){entry.observer.disconnect();frameObservers.delete(frame);}
+        for(const frame of frames){try{const doc=frame.contentDocument;if(!doc)continue;documents.push(doc);if(frameObservers.get(frame)?.doc!==doc){frameObservers.get(frame)?.observer.disconnect();const o=new MutationObserver(scan);o.observe(doc,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','open','hidden']});frameObservers.set(frame,{doc,observer:o});}}catch(_){} }
+        modal.value=documents.some(doc=>[...doc.querySelectorAll(doc===document?'dialog[open],[aria-modal="true"],[role="dialog"],.app-modal-overlay':'dialog[open],[aria-modal="true"],[role="dialog"],.fixed.inset-0')].some(e=>e.getClientRects().length&&doc.defaultView.getComputedStyle(e).visibility!=='hidden'));
+      });};
+      const frameLoad=e=>{if(e.target.matches?.('iframe[data-an-independent-tool],iframe.an-maintenance-frame'))scan();};
+      const resize=()=>{cancel();place();},visibility=()=>{if(document.hidden)cancel();};
+      watch(()=>props.position,place,{deep:true});watch(()=>props.view,()=>{place();scan();Vue.nextTick(place);});watch(()=>props.blocked,value=>{if(value)cancel();});watch(modal,value=>{if(value)cancel();else Vue.nextTick(place);});
+      onMounted(()=>{place();document.addEventListener('click',swallowClick,true);document.addEventListener('pointerdown',resetClick,true);document.addEventListener('load',frameLoad,true);observer=new MutationObserver(scan);observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','open','hidden','aria-hidden']});window.addEventListener('resize',resize);window.addEventListener('blur',cancel);document.addEventListener('visibilitychange',visibility);window.visualViewport?.addEventListener('resize',resize);window.visualViewport?.addEventListener('scroll',place);scan();});
+      onBeforeUnmount(()=>{observer?.disconnect();for(const entry of frameObservers.values())entry.observer.disconnect();document.removeEventListener('click',swallowClick,true);document.removeEventListener('pointerdown',resetClick,true);document.removeEventListener('load',frameLoad,true);cancelAnimationFrame(raf);window.removeEventListener('resize',resize);window.removeEventListener('blur',cancel);document.removeEventListener('visibilitychange',visibility);window.visualViewport?.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('scroll',place);});
+      return {button,x,y,dragging,modal,icon,down,move,up,cancel,click,key,visible:computed(()=>props.view!=='chat'&&!props.blocked&&!modal.value)};
+    },
+    template:`<button ref="button" v-show="visible" type="button" :class="['an-floating-navigation',view,{'is-dragging':dragging}]" :style="{left:x+'px',top:y+'px'}" aria-label="打开四大空间导航" aria-haspopup="dialog" aria-controls="app-navigation-panel" aria-describedby="an-floating-help" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="cancel" @lostpointercapture="cancel" @click="click" @keydown="key" v-html="icon('menu')"></button><span v-show="visible" id="an-floating-help" class="sr-only">轻点打开导航，拖动调整位置。键盘方向键可调整位置。</span>`
+  };
+
+  window.RPHubResidence=Object.freeze({icons,icon,rooms,navigationTemplate,ResidenceSpaces,ResidenceThemeControl,useNavigation,FloatingNavigation,modalState:residenceModalState});
+
+})();
 // RP-Hub interface components: selectors, layout and reusable views.
 
 // --- Custom select ---
@@ -349,71 +539,9 @@
                     first?.focus();
                 }
             };
-            return { panel, position, centered, sections, footerOrder, selectView, restoreFocus, trapFocus, isDark, toggleTheme };
+            return { panel, position, centered, sections, footerOrder, selectView, restoreFocus, trapFocus, isDark, toggleTheme, residenceRooms: window.RPHubResidence.rooms, residenceIcon: window.RPHubResidence.icon };
         },
-        template: `
-            <transition name="app-navigation" :duration="{ enter: 560, leave: 250 }" @after-leave="restoreFocus">
-                <div v-if="open" class="app-navigation-layer" @click.self="$emit('close')"
-                    :class="{ 'app-navigation-layer--centered': centered }"
-                    @keydown.esc.stop.prevent="$emit('close')" @keydown="trapFocus">
-                    <section ref="panel" id="app-navigation-panel" class="app-navigation-panel"
-                        :style="position" role="dialog" aria-modal="true" aria-label="应用导航" tabindex="-1">
-                        <header class="app-navigation-header">
-                            <div class="app-logo app-navigation-brand">
-                                <span>RP <em>HUB</em></span>
-                            </div>
-                            <button type="button" class="app-navigation-close" @click="$emit('close')" aria-label="关闭导航">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                                    <path d="m6 6 12 12M18 6 6 18" stroke-width="1.8" stroke-linecap="round"></path>
-                                </svg>
-                            </button>
-                        </header>
-                        <nav class="app-navigation-content custom-scrollbar" aria-label="页面">
-                            <section v-for="section in sections" :key="section.label" class="app-navigation-section">
-                                <h3 :style="{ '--i': section.offset }">{{ section.label }}</h3>
-                                <div class="app-navigation-grid" :class="{ 'app-navigation-grid--online': section.label === '在线' }">
-                                    <button v-for="(item, itemIndex) in section.items" :key="item.view" type="button"
-                                        class="app-navigation-item" :class="{ 'is-current': item.view === currentView }"
-                                        :style="{ '--i': section.offset + itemIndex + 1 }"
-                                        :aria-current="item.view === currentView ? 'page' : null"
-                                        @click="selectView(item.view)">
-                                        <span class="app-navigation-icon">
-                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                                                <template v-if="item.square">
-                                                    <rect x="3" y="3" width="7" height="7" rx="2" stroke-width="1.8"></rect>
-                                                    <rect x="14" y="3" width="7" height="7" rx="2" stroke-width="1.8"></rect>
-                                                    <rect x="3" y="14" width="7" height="7" rx="2" stroke-width="1.8"></rect>
-                                                    <rect x="14" y="14" width="7" height="7" rx="2" stroke-width="1.8"></rect>
-                                                </template>
-                                                <path v-else-if="item.icon" :d="item.icon" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
-                                                <use v-else href="#icon-settings"></use>
-                                            </svg>
-                                        </span>
-                                        <span>{{ item.label }}</span>
-                                        <i v-if="(item.status === 'memory' && memoryProcessing) || (item.status === 'ui' && uiTemplateRunning)"
-                                            class="app-navigation-status" aria-label="处理中"></i>
-                                    </button>
-                                </div>
-                            </section>
-                        </nav>
-                        <footer class="app-navigation-user" :style="{ '--i': footerOrder }">
-                            <img v-if="user.avatar" :src="user.avatar" alt="">
-                            <span v-else class="app-navigation-avatar">{{ (user.name || 'U').charAt(0).toUpperCase() }}</span>
-                            <div><strong>{{ user.name }}</strong></div>
-                            <button type="button" class="appearance-switch" role="switch" :aria-checked="isDark"
-                                aria-label="夜间模式" :title="isDark ? '切换到日间模式' : '切换到夜间模式'" @click="toggleTheme">
-                                <svg v-if="!isDark" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                                    <path d="M20.5 13.1A8.5 8.5 0 0110.9 3.5 8.5 8.5 0 1020.5 13.1Z" stroke-linecap="round" stroke-linejoin="round"></path>
-                                </svg>
-                                <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                                    <circle cx="12" cy="12" r="3.5"></circle>
-                                    <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke-linecap="round"></path>
-                                </svg>
-                            </button>
-                        </footer>
-                    </section>
-                </div>
-            </transition>`
+        template: window.RPHubResidence.navigationTemplate
     };
 
     window.RPHubLayoutComponents = Object.freeze({ AppNavigation });
@@ -450,13 +578,9 @@
             loadingText: String
         },
         emits: ['load', 'menu'],
+        setup(){return {residenceModalOpen:window.RPHubResidence.modalState,residenceBack:()=>window.dispatchEvent(new Event('an-residence-back'))};},
         template: `
-            <button @click="$emit('menu')"
-                class="app-nav-trigger app-nav-trigger--embedded" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <use href="#icon-menu"></use>
-                </svg>
-            </button>
+            <header class="an-embedded-header"><button @click="residenceBack" :disabled="residenceModalOpen" class="an-back" aria-label="返回上一页"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 5 7 7-7 7"/></svg></button></header>
             <div class="flex-1 w-full relative bg-white h-full">
                 <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-gray-50">
                     <div class="flex flex-col items-center">
@@ -466,7 +590,7 @@
                         <div class="text-gray-500 font-medium">{{ loadingText }}</div>
                     </div>
                 </div>
-                <iframe :src="src" @load="$emit('load')" class="absolute inset-0 w-full h-full border-0"
+                <iframe data-an-independent-tool :src="src" @load="$emit('load')" class="absolute inset-0 w-full h-full border-0"
                     allow="clipboard-write"
                     sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
             </div>`
@@ -533,12 +657,13 @@
 
     const SettingsPageHeader = {
         props: { title: String },
+        setup(){return {residenceModalOpen:window.RPHubResidence.modalState,residenceBack:()=>window.dispatchEvent(new Event('an-residence-back'))};},
         emits: ['menu'],
         template: `
             <div class="settings-page-header">
                 <div class="management-page-heading">
-                    <button @click="$emit('menu')" class="app-nav-trigger" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
-                        <svg class="w-6 h-6" fill="none" stroke="currentColor"><use href="#icon-menu"></use></svg>
+                    <button @click="residenceBack" :disabled="residenceModalOpen" class="app-nav-trigger an-back" aria-label="返回上一页">
+                        <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 5 7 7-7 7"/></svg>
                     </button>
                     <h2 class="text-xl md:text-2xl font-bold text-gray-800 flex items-center">
                         <slot name="icon"></slot>

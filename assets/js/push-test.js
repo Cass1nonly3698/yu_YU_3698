@@ -86,3 +86,6 @@
  }
  boot().catch(e=>{status(e.message||'测试页面初始化失败');controls();});
 })();
+
+/* UI return link only. No browser storage, DB, backup transaction, push or network access. */
+(function(){try{const token=new URL(location.href).searchParams.get('an-return');if(!token)return;const match=/^([a-z]+)\.[0-9a-f-]{36}$/.exec(token);if(!match)return;const view=match[1];const link=document.getElementById('return-home')||document.querySelector('nav a[href]');if(!link)return;link.href='./index.html?an-return='+encodeURIComponent(token);const labels={chat:'聊天',study:'书房',worlds:'平行世界',secret:'机密室',vault:'保险柜'};link.textContent='← 返回'+(labels[view]||'上一页');}catch(_){}})();
