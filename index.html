@@ -6,6 +6,12 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" sizes="180x180" href="assets/pwa/haishen-180.png">
     <meta name="apple-mobile-web-app-title" content="海神来信">
+    <script>
+        // The recovery gate reloads a BFCache document. Capture its return position before that reload.
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) window.dispatchEvent(new Event('an-residence-cached-return'));
+        });
+    </script>
     <script src="assets/js/full-backup-gate.js"></script>
     <link rel="preload" as="script" href="assets/js/local-opening.js?v=4">
     <script src="assets/js/theme.js"></script>
@@ -88,7 +94,7 @@
             muted playsinline disablepictureinpicture preload="none" hidden></video>
     </dialog>
     <script id="an-residence-return">
-(function(){try{const u=new URL(location.href),token=u.searchParams.get('an-return');if(!token)return;const saved=JSON.parse(sessionStorage.getItem('an_residence_return_v1')||'null');const views=['chat','study','worlds','secret','reading','settings','time','opening','persona','models','characters','memory','worldinfo','presets','uitemplates','regex','usage','tools','vault','generator','novel','square','maintenance'];if(!saved||saved.token!==token||!views.includes(saved.current?.view))return;window.RPHubResidenceReturn=saved;document.getElementById('local-opening').dataset.skip='';sessionStorage.removeItem('an_residence_return_v1');u.searchParams.delete('an-return');history.replaceState(null,'',u);}catch(_){}})();
+(function(){try{const u=new URL(location.href),token=u.searchParams.get('an-return');if(u.searchParams.get('via')==='maintenance'){document.getElementById('local-opening').dataset.skip='';u.searchParams.delete('via');history.replaceState(null,'',u);}if(!token)return;const saved=JSON.parse(sessionStorage.getItem('an_residence_return_v1')||'null');const views=['chat','study','worlds','secret','reading','settings','time','opening','persona','models','characters','memory','worldinfo','presets','uitemplates','regex','usage','tools','vault','generator','novel','square','maintenance'];if(!saved||saved.token!==token||!views.includes(saved.current?.view))return;window.RPHubResidenceReturn=saved;document.getElementById('local-opening').dataset.skip='';sessionStorage.removeItem('an_residence_return_v1');u.searchParams.delete('an-return');history.replaceState(null,'',u);}catch(_){}})();
     </script>
     <script id="local-opening-core">
 /* Device-local decoration. Media never enters the chat settings or backup stores. */
@@ -1175,7 +1181,7 @@
                                 <button type="button" @click="openMailbox" class="island-button" title="老公的留言箱" aria-label="老公的留言箱" :disabled="!currentCharacter">
                                     <span aria-hidden="true">💌</span>
                                 </button>
-                                <a @click.prevent="openResidenceEntry('maintenance')" href="./push-test.html" class="island-button" title="海神来信 · 锁屏推送测试" aria-label="海神来信 · 锁屏推送测试">🐟</a>
+                                <a @click.prevent="openResidenceEntry('maintenance')" href="./push-test.html?entry=maintenance" class="island-button" title="海神来信 · 锁屏推送测试" aria-label="海神来信 · 锁屏推送测试">🐟</a>
                                 <!-- Context Viewer Button -->
                                 <button @click="showContextViewerModal = true" class="island-button"
                                     title="上下文查看器">
