@@ -172,6 +172,9 @@ const app = createApp({
         ActiveToolEditorModal,
         AddCharacterModal,
         AppNavigation,
+        ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
+        FloatingNavigation: window.RPHubResidence.FloatingNavigation,
+        ResidenceThemeControl: window.RPHubResidence.ResidenceThemeControl,
         AutoImageGenModal,
         CharacterExportModal,
         CharacterEditorModal,
@@ -577,6 +580,7 @@ const app = createApp({
             immersiveMode: false,
             showLatestUsageBar: false,
             showMemoryCitations: false,
+            residenceNavPosition: null,
             preventTruncation: false,
             styleFilterEnabled: true,
             uiTemplateEnabled: false,
@@ -1433,7 +1437,7 @@ const app = createApp({
             saveAll: () => saveData(),
             toast: (...args) => showToast(...args)
         });
-        const openFullLocalBackup = async () => {
+        const openFullLocalBackup = async (residenceReturnToken = null) => {
             if (isConversationBusy.value || isClassicBatchExtracting.value) {
                 showToast('请先结束聊天生成与记忆任务，再进入完整备份', 'warning');
                 return;
@@ -1451,7 +1455,9 @@ const app = createApp({
                 showToast('保存核对失败，已取消进入完整备份，请保留当前页面并重试', 'error');
                 return;
             }
-            window.location.assign(new URL('full-backup.html', window.location.href).href);
+            const destination=new URL('full-backup.html',window.location.href);
+            if(typeof residenceReturnToken==='string')destination.searchParams.set('an-return',residenceReturnToken);
+            window.location.assign(destination.href);
         };
         // Export Modal State
         const showExportModal = ref(false);
@@ -2355,7 +2361,7 @@ const app = createApp({
         });
         // This display-only toggle saves its allowlisted preference without resaving chat or memory.
         const settingsForAutoSave = () => Object.fromEntries(Object.keys(settings)
-            .filter(key => key !== 'showMemoryCitations').map(key => [key, settings[key]]));
+            .filter(key => key !== 'showMemoryCitations' && key !== 'residenceNavPosition').map(key => [key, settings[key]]));
         watch([settingsForAutoSave, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
             if (!_initComplete) return;
             debouncedSave();
@@ -8590,7 +8596,62 @@ const app = createApp({
             if (thirdPersonPreset) thirdPersonPreset.enabled = user.person === 'third';
         };
 
+        // Presentation-only navigation adapters: all reads/writes remain in the original handlers.
+        const residencePanel = ref(null);
+        const residenceSelected = ref('main');
+        const residenceParent = ref('main');
+        const residenceSelectedName = computed(() => storyBranches.value.find(b => b.id === residenceSelected.value)?.name || '平行世界');
+        const enterResidenceBranch = async id => {
+            if (isConversationBusy.value) return;
+            if(id===activeStoryBranchId.value && await residenceNavigation.resumeCurrentChat())return;
+            await switchStoryBranch(id);
+            if (activeStoryBranchId.value === id) { residencePanel.value = null; currentView.value = 'chat'; }
+        };
+        const navigateResidence = view => { residencePanel.value=null; showChatModelSelector.value=false; if(view==='chat' && currentCharacter.value) return enterResidenceBranch('main'); currentView.value=view; };
+        const manageResidenceBranch = id => { selectStoryBranchNode(id); residenceSelected.value = id; residencePanel.value = 'branch'; };
+        const showResidenceCreate = parent => { if (!currentCharacter.value || isConversationBusy.value) return; residenceParent.value = typeof parent === 'string' ? parent : activeStoryBranchId.value; residencePanel.value = 'create'; };
+        const createResidenceBranch = async () => {
+            if (isConversationBusy.value) return;
+            const count = storyBranches.value.length;
+            selectStoryBranchNode(residenceParent.value);
+            await createStoryBranch();
+            if (storyBranches.value.length > count) { residencePanel.value = null; currentView.value = 'chat'; }
+        };
+        const renameResidenceBranch = () => { selectStoryBranchNode(residenceSelected.value); residencePanel.value = null; openStoryBranchNameEditor(); };
+        const deleteResidenceBranch = () => { selectStoryBranchNode(residenceSelected.value); residencePanel.value = null; deleteSelectedStoryBranch(); };
+        const openResidenceEntry = async key => {
+            if (key === 'session') { residencePanel.value = 'session'; return; }
+            if(key==='maintenance')return leaveForResidenceMaintenance();
+            currentView.value=key;
+        };
+
+        const residenceNavigation = window.RPHubResidence.useNavigation({
+            view:currentView,ready:startupChatReady,character:()=>currentCharacter.value,branch:()=>activeStoryBranchId.value,
+            revision:()=>[currentCharacter.value?.uuid,activeStoryBranchId.value,chatHistory.value.length,chatHistory.value.at(-1)?.id].join('|'),
+            draft:()=>userInput.value,setDraft:value=>{userInput.value=value;},switchBranch:switchStoryBranch
+        });
+        const goBackResidence = () => residenceNavigation.back();
+        const isResidenceFunctionView = computed(()=>!['chat','study','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const saveResidencePosition = async point => {
+            if(!startupChatReady.value)return;
+            const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
+            try{await setStoredValue('settings',settings);}catch(_){if(Vue.toRaw(settings.residenceNavPosition)===point)settings.residenceNavPosition=previous;showToast('导航位置未能保存，请稍后重试','warning');}
+        };
+        const leaveForResidenceBackup = async () => { if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}const token=residenceNavigation.prepareReturn();if(!token){if(userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入完整备份将离开当前页面。是否继续？',()=>openFullLocalBackup());showToast('返回位置未能保存，将使用原完整备份入口','warning');return openFullLocalBackup();}await openFullLocalBackup(token); };
+        const leaveForResidenceMaintenance = async () => {
+            if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}
+            if(isConversationBusy.value || isClassicBatchExtracting.value){showToast('请先结束聊天生成与记忆任务，再进入通信维护','warning');return;}
+            try{if(!await saveData()){showToast('当前资料未能保存，已保留当前页面','error');return;}await flushPendingChatHistorySave();}catch(_){showToast('保存核对失败，已保留当前页面','error');return;}
+            const token=residenceNavigation.prepareReturn(),open=()=>{const url=new URL('push-test.html',location.href);if(token)url.searchParams.set('an-return',token);location.assign(url.href);};
+            if(!token&&userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入通信维护将离开当前页面。是否继续？',open);
+            open();
+        };
+
         return {
+            goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
+            residencePanel, residenceSelected, residenceParent, residenceSelectedName,
+            navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
+            residenceIcon: window.RPHubResidence.icon,
             proactiveSettings, proactiveOfferVisible, confirmProactiveMessage,
             showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, openMailbox, activeStoryBranchId,
             mailboxDevelopmentEnabled, requestMailboxDevelopmentTest, saveChatPreferencesNow,

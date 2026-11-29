@@ -39,6 +39,7 @@ async function seed(page, conflict = false) {
     await page.addScriptTag({ path: path.join(__dirname, 'fixtures/full-backup-fixture.js') });
     await page.evaluate(async conflict => {
         const data = makeFullBackupFixture();
+        data.records.find(r=>r.key==='rp_hub_settings').value.residenceNavPosition=conflict?{edge:'left',ratio:0.76}:{edge:'right',ratio:0.42};
         if (conflict) { data.records.find(x => x.key === 'rp_hub_chat_char-a').value[0].content = '合成目标旧原文'; data.records.find(x => x.key === 'rp_hub_settings').value.apiKey = 'SYNTHETIC-OLD-KEY'; }
         const request = indexedDB.open('RPHubDB', 1);
         await new Promise((resolve, reject) => { request.onupgradeneeded = () => request.result.createObjectStore('store'); request.onsuccess = resolve; request.onerror = reject; });
@@ -88,7 +89,7 @@ async function run() {
         await page.screenshot({ path: path.join(out, '02-full-backup-preflight.png'), fullPage: true });
         cases.push('预检展示数量与冲突，确认前不写资料');
         await page.locator('#confirm-restore').check(); await page.locator('#restore-button').click(); await page.locator('#status').filter({ hasText: '完整性验证通过' }).waitFor();
-        assert.equal(await digest(page), sourceDigest); assert.deepEqual(await pushState(page), protectedBefore);
+        assert.equal(await digest(page), sourceDigest); assert.deepEqual(await pushState(page), protectedBefore);assert.deepEqual(await page.evaluate(async()=>{const d=await RPHubFullBackup.create().capture();return d.records.find(r=>r.key==='rp_hub_settings').value.residenceNavPosition;}),{edge:'right',ratio:0.42});
         cases.push('确认后全部数据、来源及向量一致，推送库和权限/注册状态不变');
         await preflightUI(page, buffer); await page.locator('#preview').waitFor(); assert.ok((await page.locator('#change-summary').textContent()).startsWith('0 项'));
         await page.locator('#confirm-restore').check(); await page.locator('#restore-button').click(); await page.locator('#status').filter({ hasText: '资料已一致' }).waitFor();
@@ -139,8 +140,8 @@ async function run() {
                 return app?.currentCharacter?.uuid === 'char-a' && app.chatHistory?.length === 2
                     && app.switchingCharacterIndex === -1 && app.memoryStats?.activeTotal > 0;
             });
-            await env.page.evaluate(() => { document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView = 'settings'; });
-            const entry = env.page.getByRole('button', { name: '完整备份与恢复 · 本地加密', exact: true }); await entry.waitFor();
+            await env.page.evaluate(() => { document.querySelector('#app').__vue_app__._container._vnode.component.proxy.currentView = 'vault'; });
+            const entry = env.page.getByRole('button', { name: '进入完整备份与恢复 · 本地加密', exact: true }); await entry.waitFor();
             await env.page.evaluate(() => {
                 const db = RPHubStorage.getMainDb(), transaction = db.transaction;
                 db.transaction = function (...args) {
@@ -153,7 +154,7 @@ async function run() {
             assert.equal(new URL(env.page.url()).pathname, '/index.html');
             cases.push('设置入口保存核对失败时保留当前页面，不带着未核对资料跳转');
             await entry.click();
-            await env.page.waitForURL('**/full-backup.html'); await env.page.locator('#export-button').waitFor();
+            await env.page.waitForURL(/\/full-backup\.html(?:\?|$)/); await env.page.locator('#export-button').waitFor();
             const stats = await env.page.evaluate(async () => { const api = RPHubFullBackup.create(); return RPHubFullBackup.counts(await api.capture()); });
             assert.equal(stats.characters, 2); assert.equal(stats.messages, 4); assert.equal(stats.vectors, 4);
             const download = env.page.waitForEvent('download'); await env.page.locator('#export-password').fill('synthetic-backup-password'); await env.page.locator('#export-confirm').fill('synthetic-backup-password'); await env.page.locator('#export-button').click(); await download;

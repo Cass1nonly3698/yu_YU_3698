@@ -48,20 +48,7 @@
         const now = options.now || Date.now;
         let preference = normalizePreference(null), storage;
         try { storage = options.storage || window.localStorage; preference = normalizePreference(JSON.parse(storage.getItem(STORAGE_KEY))); } catch (_) { /* Visuals still work without storage. */ }
-        host.innerHTML = scene + `<div class="cottage-toolbar">
-          <div class="cottage-place"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/></svg><span><span data-cottage-place></span><small data-cottage-caption></small></span></div>
-          <details class="cottage-controls"><summary aria-label="背景设置"><span data-cottage-icon aria-hidden="true"></span><span data-cottage-label></span><span class="cottage-chevron" aria-hidden="true">⌄</span></summary>
-            <div class="cottage-popover"><p class="cottage-eyebrow">背景设置</p><h2>把喜欢的时刻留下来</h2>
-              <fieldset class="cottage-scene-field"><legend>所在空间</legend>
-                <div class="cottage-options cottage-scene-options">${Object.entries(SCENES).map(([id, definition]) =>
-                    `<button type="button" data-cottage-scene="${id}">${definition.label}</button>`).join('')}</div>
-              </fieldset>
-              <div class="cottage-options" role="group" aria-label="手动预览昼夜"><button type="button" data-cottage-mode="day"><span aria-hidden="true">☀</span>白天</button><button type="button" data-cottage-mode="dusk"><span aria-hidden="true">◒</span>黄昏</button><button type="button" data-cottage-mode="night"><span aria-hidden="true">☾</span>夜晚</button></div>
-              <button class="cottage-auto" type="button" data-cottage-mode="auto"><span>跟随北京时间</span><span aria-hidden="true">◷</span></button>
-              <p class="cottage-schedule">白天 06–17 时 · 黄昏 17–19 时 · 夜晚 19–06 时</p>
-              <p class="cottage-privacy">场景与时间设置仅影响聊天背景。</p><p class="cottage-save-status" role="status" aria-live="polite"></p>
-            </div>
-          </details></div>`;
+        host.innerHTML = scene + `<div class="cottage-toolbar"><span hidden data-cottage-place></span><span hidden data-cottage-caption></span><details class="cottage-controls"><summary aria-label="场景与光线"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><span hidden data-cottage-icon></span><span hidden data-cottage-label></span></summary><div class="cottage-popover scene-sheet" role="dialog" aria-label="场景与光线"><header class="sheet-heading"><h2>场景与光线</h2><button type="button" class="icon-button" data-cottage-close aria-label="关闭场景与光线">${window.RPHubResidence.icon('close')}</button></header><div class="scene-choices" role="group" aria-label="场景">${Object.entries(SCENES).map(([id,d])=>`<button type="button" class="scene-choice" data-cottage-scene="${id}"><img data-cottage-thumb="${id}" alt=""><span>${window.RPHubResidence.icon(id==='cottage'?'home':'palette')}${d.label}</span></button>`).join('')}</div><div class="modes" role="group" aria-label="光线">${[['auto','clock','自动'],['day','sun','白天'],['dusk','sunset','黄昏'],['night','moon','夜晚']].map(([id,i,label])=>`<button type="button" class="mode" data-cottage-mode="${id}" ${id==='auto'?'aria-label="自动（跟随北京时间）"':''}>${window.RPHubResidence.icon(i)}${label}</button>`).join('')}</div><p class="cottage-save-status" role="status" aria-live="polite"></p></div></details></div>`;
         const details = host.querySelector('details');
         const status = host.querySelector('.cottage-save-status');
         const photo = host.querySelector('.cottage-photo');
@@ -70,6 +57,7 @@
             const phase = preference.mode === 'auto' ? phaseAt(now()) : preference.mode;
             const definition = SCENES[preference.scene];
             const photoUrl = definition.photos[phase];
+            host.querySelectorAll('[data-cottage-thumb]').forEach(img => { const src=SCENES[img.dataset.cottageThumb].photos[phase]; if(img.getAttribute('src')!==src) img.src=src; });
             if (renderedPhoto !== photoUrl) {
                 photo.style.backgroundImage = `url("${photoUrl}")`;
                 renderedPhoto = photoUrl;
@@ -85,6 +73,7 @@
             host.querySelectorAll('[data-cottage-scene]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.cottageScene === preference.scene)));
         }
         function choose(event) {
+            if (event.target.closest('[data-cottage-close]')) { details.open=false; details.querySelector('summary').focus(); return; }
             const button = event.target.closest('button[data-cottage-mode], button[data-cottage-scene]');
             if (!button || !host.contains(button)) return;
             const { cottageScene = preference.scene, cottageMode = preference.mode } = button.dataset;

@@ -149,7 +149,7 @@ async function main() {
         await page.screenshot({ path: path.join(out, 'real-time-chat-mobile.png') });
         cases.push('actual main streaming payload has two placements; one header stays separate from story timestamp and original history');
 
-        await viaApp('view', 'settings');
+        await viaApp('view', 'time');
         const select = page.locator('#real-time-mode');
         const button = page.getByRole('button', { name: '保存现实时间设置', exact: true });
         await select.selectOption('manual');
@@ -160,7 +160,7 @@ async function main() {
         await button.click();
         await page.getByText('现实时间设置已保存。', { exact: true }).waitFor();
         await page.locator('section[aria-labelledby="real-time-settings-title"]').screenshot({ path: path.join(out, 'real-time-settings-mobile.png') });
-        await page.reload(); await ready(); await viaApp('view', 'settings');
+        await page.reload(); await ready(); await viaApp('view', 'time');
         assert.equal(await select.inputValue(), 'manual');
         assert.equal(await page.locator('#real-time-zone').inputValue(), 'Africa/Cairo');
         await viaApp('view', 'chat');
@@ -198,7 +198,7 @@ async function main() {
         assert.equal((await viaApp('last')).realTimeDisplay.localMinute, '2026-11-29T00:00');
         cases.push('Gemini retry crosses Cairo midnight, keeps the synthetic tool pair, and stamps the successful attempt');
 
-        await viaApp('view', 'settings');
+        await viaApp('view', 'time');
         await select.selectOption('device'); await button.click();
         await page.getByText('现实时间设置已保存。', { exact: true }).waitFor();
         await viaApp('view', 'chat');
@@ -261,7 +261,7 @@ async function main() {
         await page.evaluate(() => { document.querySelector('#app').__vue_app__._container._vnode.component.proxy.showMailbox = false; });
         cases.push('mailbox generates a separate letter with just one system time and leaves main chat unchanged');
 
-        await viaApp('view', 'settings');
+        await viaApp('view', 'time');
         await page.getByLabel('由旧时间脚本提供（仅此浏览器）').check();
         await viaApp('view', 'chat');
         next.push(completion('合成旧脚本兼容回复。'));

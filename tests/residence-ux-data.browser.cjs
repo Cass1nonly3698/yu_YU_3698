@@ -1,0 +1,15 @@
+const {launch,appEval,origin}=require('./residence-harness.cjs');
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),{createHash}=require('node:crypto');
+async function read(page){return page.evaluate(async()=>{const r=indexedDB.open('RPHubDB');await new Promise(ok=>r.onsuccess=ok);const rows=await new Promise(ok=>{const tx=r.result.transaction('store'),s=tx.objectStore('store'),k=s.getAllKeys(),v=s.getAll();tx.oncomplete=()=>ok(k.result.map((key,i)=>({key,value:v.result[i]})));});r.result.close();return rows;});}
+const protectedRows=rows=>rows.filter(x=>x.key!=='rp_hub_settings');
+(async()=>{
+ const {browser,page,errors,warnings,useCandidate}=await launch({baseline:'integrated'});
+ try{
+  for(const view of ['settings','characters','presets','uitemplates','regex','usage','memory','worldinfo','tools','chat'])await appEval(page,(a,v)=>a.currentView=v,view);
+  await appEval(page,a=>a.openFullLocalBackup());await page.waitForURL('**/full-backup.html');await page.goto(origin+'/index.html');await page.waitForFunction(()=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.startupChatReady);await page.waitForTimeout(1200);
+  const before=await read(page);useCandidate();await page.reload();await page.waitForFunction(()=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.startupChatReady);await page.waitForTimeout(1200);
+  for(const view of ['study','worlds','secret','persona','models','reading','time','opening','vault','characters','presets','uitemplates','regex','usage','memory','worldinfo','tools','chat'])await appEval(page,(a,v)=>a.currentView=v,view);
+  await page.waitForTimeout(1200);const after=await read(page);assert.deepEqual(protectedRows(after),protectedRows(before));const oldSettings=before.find(x=>x.key==='rp_hub_settings').value,newSettings=after.find(x=>x.key==='rp_hub_settings').value;assert.equal(newSettings.residenceNavPosition,null);delete newSettings.residenceNavPosition;assert.deepEqual(newSettings,oldSettings);
+  const guardedBefore=await read(page);await appEval(page,async a=>{a.startupChatReady=false;await a.leaveForResidenceBackup();await a.leaveForResidenceMaintenance();await a.saveResidencePosition({edge:'right',ratio:.5});a.startupChatReady=true;});assert.deepEqual(await read(page),guardedBefore);assert.equal(new URL(page.url()).pathname,'/index.html');assert.deepEqual(errors,[]);assert.deepEqual(warnings,[]);const result={passed:4,baseline:'previous approved integrated candidate',sameDatabaseAcrossUpgrade:true,protectedRecordCount:protectedRows(before).length,protectedDigest:createHash('sha256').update(JSON.stringify(protectedRows(before))).digest('hex'),settingsChangeOnly:{residenceNavPosition:null},allOtherSettingsIdentical:true,readOnlyNavigationMutations:0,syntheticOnly:true,errors,warnings};await fs.writeFile(path.resolve(__dirname,'../../../outputs/an-ui2-ux-candidate/data-preservation-qa.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e.stack);process.exitCode=1;});
