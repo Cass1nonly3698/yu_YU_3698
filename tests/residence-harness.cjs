@@ -20,10 +20,10 @@ function syntheticFixture(){
  return data;
 }
 async function launch(options={}){
- let siteRoot=options.baseline?path.resolve(root,options.baseline==='integrated'?'../RP-Hub-an-ui2':'../RP-Hub-opening-inline'):root;
+ let siteRoot=options.sourceRoot?path.resolve(options.sourceRoot):options.baseline?path.resolve(root,options.baseline==='integrated'?'../RP-Hub-an-ui2':'../RP-Hub-opening-inline'):root;
  const engine=process.env.QA_ENGINE==='webkit'?webkit:chromium;
  const browser=await engine.launch(engine===chromium?{executablePath:process.env.RP_HUB_CHROMIUM,args:['--single-process','--no-zygote','--disable-crash-reporter']}:{});
- const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block',timezoneId:'Asia/Shanghai'}),blocked=[],errors=[],warnings=[];
+ const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block',timezoneId:'Asia/Shanghai',...options.context}),blocked=[],errors=[],warnings=[];
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url());if(vendors[url.href])return route.fulfill({contentType:'application/javascript',body:await fs.readFile(path.join(process.env.RP_HUB_VENDOR_DIR,vendors[url.href]))});
   if(url.origin==='https://cdn.tailwindcss.com')return route.fulfill({contentType:'application/javascript',body:await fs.readFile(process.env.RP_HUB_TAILWIND)});
