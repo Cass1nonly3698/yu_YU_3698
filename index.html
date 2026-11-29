@@ -556,7 +556,7 @@
             <residence-spaces v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
             <!-- Chat View -->
             <div v-show="currentView === 'chat'" class="chat-view-root cottage-room flex flex-col h-full relative"
-                data-cottage-active="true" :class="{ 'an-quick-open': showChatModelSelector }">
+                data-cottage-active="true" :class="{ 'an-quick-open': showChatModelSelector, 'an-branch-active': currentStoryBranch && activeStoryBranchId !== 'main' }">
                 <div data-cottage-host></div>
 
                 <!-- Character Background Layer -->
@@ -662,12 +662,13 @@
                 <!-- Only the two approved chat header controls remain here. -->
                 <div class="cottage-header absolute top-0 left-0 right-0 z-10 pointer-events-none"><div class="relative h-12 flex items-center justify-between px-4 pointer-events-auto"><button @click="toggleNavigation" class="app-nav-trigger an-chat-menu" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel" v-html="residenceIcon('menu')"></button></div></div>
 
+                <div v-if="currentStoryBranch && activeStoryBranchId !== 'main'" class="an-branch-scope an-branch-dock" role="region" aria-label="平行世界导航"><button type="button" class="an-worlds-return" @click="currentView='worlds'">返回平行世界列表</button><span class="an-branch-name">平行世界 · {{ currentStoryBranch.name }}</span><button type="button" class="an-branch-main" @click="enterResidenceBranch('main')">回到主线</button></div>
+
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
                     class="cottage-message-scroll flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-16 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : ''">
-                    <div v-if="currentStoryBranch && activeStoryBranchId !== 'main'" class="an-branch-scope"><button type="button" class="an-worlds-return" @click="currentView='worlds'">返回平行世界列表</button><span class="an-branch-name">平行世界 · {{ currentStoryBranch.name }}</span><button type="button" class="an-branch-main" @click="enterResidenceBranch('main')">回到主线</button></div>
                     <p v-if="!startupChatReady" class="text-center text-sm text-gray-500" role="status">正在恢复聊天…</p>
                     <div v-else-if="!currentCharacter" class="chat-empty">
                         <div class="chat-empty__icon">
@@ -1220,17 +1221,17 @@
             </div>
 
             <!-- Characters Management -->
-            <div v-if="hasOpenedCharacterManager" v-show="currentView === 'characters'" class="management-view"
+            <div v-if="hasOpenedCharacterManager" v-show="currentView === 'characters'" class="management-view an-character-profile"
                 :class="{ 'character-management--deck': useCharacterDeck && filteredCharacters.length }">
                 <div class="character-management-content">
                 <div class="character-management-header flex flex-col md:flex-row justify-between items-start md:items-center mb-4 md:mb-6 gap-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2 w-full md:w-auto">
+                    <div class="an-character-heading-block w-full md:w-auto">
+                    <div class="an-character-heading-row flex flex-wrap items-center justify-between gap-2 w-full md:w-auto">
                         <div class="management-page-heading">
                             <button @click="goBackResidence"
                                 class="app-nav-trigger an-back" aria-label="返回上一页">
                                 <span v-html="residenceIcon('right')"></span>
                             </button>
-                            <button v-if="currentCharacter" type="button" class="settings-action" @click="currentView='chat';showDescriptionPanel=true">当前档案详情</button>
                             <h2 class="text-xl md:text-2xl font-bold text-gray-900 flex items-center">
                                 <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none"
                                     stroke="currentColor" viewBox="0 0 24 24">
@@ -1278,6 +1279,9 @@
                                     v-if="selectedCharacterIndices.size > 0">{{ selectedCharacterIndices.size }}</span>
                             </button>
                         </div>
+                    </div>
+
+                    <button v-if="currentCharacter" type="button" class="an-character-details-link text-primary-600" @click="currentView='chat';showDescriptionPanel=true">当前档案详情</button>
                     </div>
 
                     <!-- Search Controls -->
