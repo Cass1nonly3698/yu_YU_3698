@@ -1,5 +1,5 @@
 /* No fetch handler, app-shell cache, chat reads, model calls or periodic/background sync. */
-importScripts('./assets/js/push-test-store.js');
+importScripts('./assets/js/push-test-store.js', './assets/js/entry-delivery.js');
 const TITLE = '老公💌';
 const BODY = '老婆，今天也想你了。🐟💗';
 const validId = id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id);
@@ -18,14 +18,42 @@ self.addEventListener('push', event => {
     })());
 });
 self.addEventListener('notificationclick', event => {
-    event.notification.close();
     event.waitUntil((async () => {
         const id = validId(event.notification.data?.id) ? event.notification.data.id : '';
         const target = new URL('push-test.html', self.registration.scope);
+        const key = crypto.randomUUID();
+        target.searchParams.set('entry', 'notice');
+        target.searchParams.set('delivery', key);
         if (id) target.searchParams.set('notice', id);
+        // Faulty clients may land at the bare start URL. Keep it on the letter page.
+        clickSequence++;
+        unrecordedClicks.add(key);
+        let recorded = false;
+        try {
+            await deliveryReceipts('readwrite', store => store.put(true, key), true);
+            recorded = true;
+            unrecordedClicks.delete(key);
+        } catch (_) { /* Keep the manual veto until an explicit exit. */ }
         const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
         const existing = windows.find(client => { const u = new URL(client.url); return u.origin === target.origin && u.pathname === target.pathname; });
-        if (existing) { await existing.navigate(target.href); await existing.focus(); }
-        else await self.clients.openWindow(target.href);
+        if (!recorded) {
+            // Without a durable receipt, an iOS restart could lose BOTH the query and the in-memory veto.
+            // Only focus an already explicit letter/maintenance document; never cold-open an ambiguous URL.
+            const letter = windows.find(client => {
+                const u = new URL(client.url);
+                return u.origin === target.origin && u.pathname === target.pathname &&
+                    (u.searchParams.has('notice') || u.searchParams.has('an-return') ||
+                        ['notice', 'maintenance'].includes(u.searchParams.get('entry')));
+            });
+            if (letter) { await letter.focus(); event.notification.close(); }
+            return;
+        }
+        event.notification.close();
+        let landed = existing ? await existing.navigate(target.href) : await self.clients.openWindow(target.href);
+        // Repair only a known letter client when the browser drops the destination parameters.
+        // Never navigate a returned chat client or create a second window as a retry.
+        if (landed?.url === entryPage.href) landed = await landed.navigate(target.href);
+        if (existing) await existing.focus();
+        if (landed?.url === target.href) await forgetDeliveries([key]).catch(() => {});
     })());
 });
