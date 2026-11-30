@@ -991,6 +991,10 @@
                                                 <use href="#icon-story-branch"></use>
                                             </svg>
                                         </button>
+                                        <button v-if="activeStoryBranchId !== 'main' && (msg.role === 'user' || msg.role === 'assistant')"
+                                            @click="setStoryStart(index)" :disabled="storyBranchSwitching || isConversationBusy"
+                                            class="message-style-filter-button" title="设为本世界剧情起点" aria-label="设为本世界剧情起点">剧情起点
+                                        </button>
                                         <button v-if="canDeleteMessage(index)" @click="deleteMessage(index)"
                                             class="message-action-button message-action-button--danger"
                                             title="删除">
