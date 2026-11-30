@@ -173,6 +173,60 @@
         return value;
     };
 
+    const updateBranchDirectory = (owner, update) => new Promise((resolve,reject) => {
+        const blocked = () => writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
+        if (!mainDb || blocked()) throw Error('资料暂时不可写，请稍后重试。');
+        const key = scopedStorageKey('branches',owner);
+        const tx = mainDb.transaction('store','readwrite');
+        const store = tx.objectStore('store'), request = store.get(key);
+        let reason;
+        request.onsuccess = () => {
+            try {
+                if (blocked()) throw Error('资料暂时不可写，请稍后重试。');
+                store.put(update(request.result),key);
+            } catch (error) {
+                reason = error;
+                tx.abort();
+            }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(reason || tx.error || Error('分支资料未能保存。'));
+    });
+
+    // Normal directory saves may originate in a tab that predates the last confirmation.
+    // Only explicit marker edits (or whole-chat imports) may replace an existing marker.
+    const saveBranchDirectory = async (owner,directory,resetWorld) => {
+        if (writesPaused) return;
+        const update = prior => {
+            const entries = Array.isArray(prior?.branches) ? prior.branches : [];
+            const existing = new Map(entries.filter(b=>b?.id).map(b=>[b.id,b]));
+            for (const branch of directory.branches) {
+                if (!existing.has(branch.id) || branch.id === resetWorld) continue;
+                const mark = existing.get(branch.id).storyBoundary;
+                if (window.RPHubStoryBranches.validBoundary(mark,owner,branch.id)) branch.storyBoundary = mark;
+                else delete branch.storyBoundary;
+            }
+            return directory;
+        };
+        try { await updateBranchDirectory(owner,update); }
+        catch (error) {
+            if (!isDatabaseClosingError(error)) throw error;
+            await reopenMainDB();
+            await updateBranchDirectory(owner,update);
+        }
+    };
+
+    const saveStoryBoundary = (mark,previous) => updateBranchDirectory(mark.owner,directory => {
+        const matches = directory?.branches?.filter(b=>b.id === mark.world);
+        const stored = matches?.[0]?.storyBoundary;
+        const prior = window.RPHubStoryBranches.validBoundary(stored,mark.owner,mark.world) ? stored : null;
+        if (matches?.length !== 1 || JSON.stringify(prior) !== JSON.stringify(previous ?? null)) {
+            throw Error('分支资料已变动，请重新打开后设置。');
+        }
+        matches[0].storyBoundary = mark;
+        return directory;
+    });
+
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
         deleteScopedStoredValue: (name, id) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
@@ -186,6 +240,8 @@
         isDatabaseClosingError,
         readStorageKeys,
         setScopedStoredValue: (name, id, value, options = {}) => dbSet(scopedStorageKey(name, id), value, options),
+        saveStoryBoundary,
+        saveBranchDirectory,
         setWritesPaused: (paused) => { writesPaused = paused; },
         setStoredValue: (name, value, options = {}) => dbSet(storageKey(name), value, options),
         unwrapForStorage
@@ -865,6 +921,96 @@
         wordCount: 0
     });
 
+    // Branch directory metadata only. The offset is in raw saved rows, never merged floors.
+    const boundaryId = id => (typeof id === 'string' && id.length > 0) || Number.isSafeInteger(id);
+    const validWorld = id => typeof id === 'string' && !!id && !id.includes(STORY_BRANCH_SCOPE_SEPARATOR);
+    const validBoundary = (b, owner, world) => {
+        if (!b || b.version !== 1 || !validWorld(owner) || !validWorld(world) || world === STORY_BRANCH_MAIN_ID
+            || b.owner !== owner || b.world !== world || !['fork','manual'].includes(b.method)
+            || !(validWorld(b.from) || (b.method === 'manual' && b.from === null)) || b.from === world
+            || !Number.isSafeInteger(b.offset) || b.offset < 0) return false;
+        if (!b.anchor) return b.anchor === null && b.method === 'fork' && b.offset === 0;
+        const a = b.anchor;
+        if (b.method === 'fork' && !b.offset) return false;
+        if (typeof a.role !== 'string') return false;
+        if (a.type === 'content') return /^[a-f0-9]{64}$/.test(a.hash) && Number.isSafeInteger(a.size) && a.size >= 0;
+        return a.type === 'id' ? boundaryId(a.id)
+            : a.type === 'prefix' && /^[a-f0-9]{64}$/.test(a.hash) && Number.isSafeInteger(a.copies) && a.copies > 0;
+    };
+
+    // Old imports can have missing/duplicate IDs. Store a digest, never a second copy of the text.
+    // Runtime-only display/animation fields are deliberately excluded.
+    const legacyIdentity = row => [row?.role ?? '', row?.content ?? '', row?.images ?? null,
+        row?.tool_calls ?? null, row?.tool_call_id ?? null];
+    const digestIdentity = async value => {
+        const bytes = new TextEncoder().encode(JSON.stringify(value));
+        const digest = await crypto.subtle.digest('SHA-256',bytes);
+        return Array.from(new Uint8Array(digest), n=>n.toString(16).padStart(2,'0')).join('');
+    };
+    const copyCount = (rows, selected) => {
+        const identity = JSON.stringify(legacyIdentity(selected));
+        return rows.reduce((n,row)=>n + (row?.role === selected.role && row?.content === selected.content &&
+            JSON.stringify(legacyIdentity(row)) === identity ? 1 : 0),0);
+    };
+    const prefixHash = async (rows, index) => {
+        // IDs may be assigned to imported messages later during normal summarization.
+        // Hash bounded batches and ignore such bookkeeping when anchoring identical rows.
+        const chunks = [];
+        for (let i=0;i<=index;i+=32) {
+            chunks.push(await digestIdentity(rows.slice(i,Math.min(i+32,index+1)).map(legacyIdentity)));
+        }
+        return digestIdentity(chunks);
+    };
+
+    const makeStoryBoundary = async ({owner,world,from,method,offset}, rows) => {
+        const index = method === 'fork' ? offset-1 : offset;
+        const row = rows[index];
+        let anchor = null;
+        if (index >= 0) {
+            if (!row || typeof row.role !== 'string') throw Error('消息已变动，请重新选择剧情起点。');
+            const unique = boundaryId(row.id) && rows.filter(other=>other?.id === row.id).length === 1;
+            if (unique) anchor = {type:'id',role:row.role,id:row.id};
+            else {
+                const copies = copyCount(rows,row);
+                anchor = copies === 1
+                    ? {type:'content',role:row.role,size:String(row.content ?? '').length,hash:await digestIdentity(legacyIdentity(row))}
+                    : {type:'prefix',role:row.role,copies,hash:await prefixHash(rows,index)};
+            }
+        }
+        const b = {version:1,owner,world,from,method,offset,anchor};
+        if (!validBoundary(b,owner,world)) throw Error('无法确认剧情起点。');
+        return b;
+    };
+
+    // Null means unconfirmed. Zero is an explicit boundary before the first raw row.
+    const resolveStoryBoundary = async (owner, world, b, rows) => {
+        if (!validBoundary(b,owner,world)) return null;
+        if (!b.anchor) return 0;
+        const after = b.method === 'fork' ? 1 : 0;
+        const a = b.anchor;
+        if (a.type === 'id') {
+            let found = -1;
+            for (let i=0;i<rows.length;i++) {
+                if (rows[i]?.id !== a.id) continue;
+                if (found !== -1 || rows[i].role !== a.role) return null;
+                found = i;
+            }
+            return found === -1 ? null : found+after;
+        }
+        const index = b.offset-after;
+        if (a.type === 'content') {
+            const matches = async row => row?.role === a.role && String(row.content ?? '').length === a.size
+                && await digestIdentity(legacyIdentity(row)) === a.hash;
+            if (await matches(rows[index])) return copyCount(rows,rows[index]) === 1 ? b.offset : null;
+            for (let i=0;i<rows.length;i++) {
+                if (i !== index && await matches(rows[i])) return copyCount(rows,rows[i]) === 1 ? i+after : null;
+            }
+            return null;
+        }
+        if (rows[index]?.role !== a.role || copyCount(rows,rows[index]) !== a.copies) return null;
+        return await prefixHash(rows,index) === a.hash ? b.offset : null;
+    };
+
     const normalizeStoryBranches = (character, saved) => {
         const source = Array.isArray(saved?.branches) ? saved.branches : [];
         const seen = new Set();
@@ -882,6 +1028,7 @@
                 parentId: id === STORY_BRANCH_MAIN_ID ? null : String(branch?.parentId || STORY_BRANCH_MAIN_ID),
                 createdAt: Number(branch?.createdAt) || Date.now(),
                 updatedAt: Number(branch?.updatedAt) || Number(branch?.createdAt) || Date.now(),
+                ...(validBoundary(branch?.storyBoundary,character?.uuid,id) ? {storyBoundary:branch.storyBoundary} : {}),
                 forkFloor: Math.max(0, Number(branch?.forkFloor) || 0),
                 floorCount: Math.max(0, Number(branch?.floorCount) || 0),
                 messageCount: Math.max(0, Number(branch?.messageCount) || 0),
@@ -1003,6 +1150,9 @@
         STORY_BRANCH_CHAT_EXPORT_VERSION,
         STORY_BRANCH_MAIN_ID,
         createStoryRouteMap,
+        makeStoryBoundary,
+        validBoundary,
+        resolveStoryBoundary,
         getConversationBodyLength,
         getStoryBranchOwnerId,
         getStoryBranchScopeId,

@@ -174,7 +174,7 @@ const app = createApp({
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
         ArchiveCabinet: Vue.defineAsyncComponent({
-            loader: () => import('./archive-cabinet.js'),
+            loader: () => import('./archive-cabinet.js?v=1.1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
         }),
         FloatingNavigation: window.RPHubResidence.FloatingNavigation,
@@ -7177,11 +7177,11 @@ const app = createApp({
         const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}) => {
             if (!char?.uuid) return;
             if (!getMainDb()) await initDB();
-            await setScopedStoredValue('branches', char.uuid, {
+            await RPHubStorage.saveBranchDirectory(char.uuid, {
                 version: 1,
                 activeBranchId: branchState.activeBranchId ?? activeStoryBranchId.value,
                 branches: cloneForStorage(branchState.branches ?? storyBranches.value)
-            }, { clone: false });
+            }, branchState.resetWorld);
         };
 
         const saveStoryBranchesAndRuntime = (char, branchState) => Promise.all([
@@ -7369,6 +7369,30 @@ const app = createApp({
             );
         };
 
+        const setStoryStart = index => {
+            const char = currentCharacter.value, branch = currentStoryBranch.value;
+            const rows = chatHistory.value, message = rows[index];
+            if (!branch || branch.id === STORY_BRANCH_MAIN_ID || !['user','assistant'].includes(message?.role)) return;
+            confirmAction('将这条消息设为本世界剧情起点？此前的消息将列入共同历史，可随时重新设置。', async () => {
+                const available = () => currentCharacter.value === char && currentStoryBranch.value === branch
+                    && chatHistory.value === rows && rows[index] === message && !isConversationBusy.value
+                    && !localStorage.getItem('rp_hub_full_backup_pending_v1');
+                if (!available() || storyBranchSwitching.value) throw Error('会话已变动，请重新选择消息。');
+                storyBranchSwitching.value = true;
+                const prior = branch.storyBoundary;
+                try {
+                    const mark = await RPHubStoryBranches.makeStoryBoundary({owner:char.uuid,world:branch.id,
+                        from:prior?.from ?? null,method:'manual',offset:index},rows);
+                    if (!available()) throw Error('会话已变动，请重新选择消息。');
+                    await RPHubStorage.saveStoryBoundary(mark,prior);
+                    branch.storyBoundary = mark;
+                    showToast('已设置本世界剧情起点','success');
+                } finally {
+                    storyBranchSwitching.value = false;
+                }
+            });
+        };
+
         const createStoryBranch = async (forkMessageIndex = null) => {
             const char = currentCharacter.value;
             if (!char?.uuid || storyBranchSwitching.value) return;
@@ -7407,16 +7431,18 @@ const app = createApp({
                 let branchClassicMemories = storedClassicMemories;
                 let forkTurn = null;
                 if (forkFromMessage) {
-                    const sourceIndex = forkMessageId
-                        ? loadedChatHistory.findIndex(message => message?.id === forkMessageId)
-                        : forkMessageIndex;
-                    if (sourceIndex < 0 || loadedChatHistory[sourceIndex]?.role !== 'assistant') {
+                    // The clicked raw row is authoritative even when imported IDs repeat.
+                    const sourceIndex = forkMessageIndex;
+                    const saved = loadedChatHistory[sourceIndex];
+                    if (saved?.role !== 'assistant' || saved.id !== forkMessageId || saved.content !== forkMessage.content) {
                         throw new Error('目标消息已发生变化，请重试');
                     }
                     sourceChatHistory = loadedChatHistory.slice(0, sourceIndex + 1);
                     forkTurn = buildConversationTurnSnapshot(sourceChatHistory, { includeSystem: false }).turns.length;
                     branchClassicMemories = trimClassicMemoriesToTurn(storedClassicMemories, forkTurn);
                 }
+                const storyBoundary = await RPHubStoryBranches.makeStoryBoundary({owner:char.uuid,world:branchId,
+                    from:parentId,method:'fork',offset:sourceChatHistory.length},sourceChatHistory);
                 const floorCount = postprocessChatHistory(sourceChatHistory, { includeSystem: false }).length;
                 const wordCount = getConversationBodyLength(sourceChatHistory);
 
@@ -7448,6 +7474,7 @@ const app = createApp({
                     parentId,
                     createdAt: now,
                     updatedAt: now,
+                    storyBoundary,
                     forkFloor: floorCount,
                     floorCount,
                     messageCount: sourceChatHistory.filter(message => ['user', 'assistant'].includes(message?.role)).length,
@@ -7908,8 +7935,9 @@ const app = createApp({
                         _isApplyingCharacterScopedData = true;
                         chatHistory.value = prepareLoadedChatHistoryForDisplay(importedChat);
                         await setScopedStoredValue('chat', getCurrentStoryBranchScopeId(), importedChat, { clone: false });
+                        if (currentStoryBranch.value?.storyBoundary) delete currentStoryBranch.value.storyBoundary;
                         updateCurrentStoryBranchSummary();
-                        await saveStoryBranchesForCharacter(char);
+                        await saveStoryBranchesForCharacter(char,{resetWorld:activeStoryBranchId.value});
                         finishApplyingCharacterScopedData();
                         showToast(`成功为 ${char.name} 导入 ${importedChat.length} 条聊天记录`, 'success');
                     } catch (err) {
@@ -8699,7 +8727,7 @@ const app = createApp({
             storyBranchSwitching, storyRouteMapDragging,
             selectedStoryRouteCanDelete,
             openStoryBranchModal, openStoryBranchNameEditor, saveStoryBranchName,
-            createStoryBranch, deleteSelectedStoryBranch,
+            createStoryBranch, setStoryStart, deleteSelectedStoryBranch,
             switchStoryBranch, handleStoryRouteNodeClick,
             startStoryRouteDrag, moveStoryRouteDrag, endStoryRouteDrag,
             tokenUsageHistory, tokenUsagePage, tokenUsagePageCount, tokenUsageFilter, tokenUsageTimeFilter,
