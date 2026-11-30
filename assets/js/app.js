@@ -173,6 +173,10 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
+        ArchiveCabinet: Vue.defineAsyncComponent({
+            loader: () => import('./archive-cabinet.js'),
+            errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
+        }),
         FloatingNavigation: window.RPHubResidence.FloatingNavigation,
         ResidenceThemeControl: window.RPHubResidence.ResidenceThemeControl,
         AutoImageGenModal,
@@ -8654,7 +8658,7 @@ const app = createApp({
         onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
         onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
-        const isResidenceFunctionView = computed(()=>!['chat','study','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const isResidenceFunctionView = computed(()=>!['chat','study','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;

@@ -72,7 +72,7 @@
   const ResidenceSpaces={
     props:{view:String,branches:{type:Array,default:()=>[]},activeId:String,character:Object,busy:Boolean},
     emits:['back','entry','enter','manage','create'],
-    setup(props){return {icon,studyItems:[['letter','书信匣'],['album','回忆相册'],['fish-pair','成长手记'],['cabinet','档案柜']],
+    setup(props){return {icon,studyItems:[['letter','书信匣'],['album','回忆相册'],['fish-pair','成长手记']],
       main:Vue.computed(()=>props.branches.find(b=>b.id==='main')),side:Vue.computed(()=>props.branches.filter(b=>b.id!=='main')),
       parentName:b=>props.branches.find(p=>p.id===b.parentId)?.name||'主线',
       groups:[{title:'住宅设置',items:[['type','阅读与显示','reading'],['clock','现实时间','time'],['play','玄关视频','opening']]},
@@ -84,7 +84,7 @@
       <div class="page-scroll">
         <template v-if="view==='study'"><p class="room-note">🐙：八只手都在帮你整理回忆！</p>
           <article class="calendar-feature" aria-label="夫妻日历，未开放"><header class="calendar-heading"><span class="an-calendar-icon" v-html="icon('calendar')"></span><h2>夫妻日历</h2><span class="unavailable">未开放</span></header><div class="calendar-area" aria-hidden="true"><div class="calendar-week"><span v-for="day in ['一','二','三','四','五','六','日']">{{ day }}</span></div><div class="calendar-empty"><span v-for="n in 7"></span></div></div><p class="calendar-caption">日历展示区域 · 暂未开放</p></article>
-          <div class="planned-list"><article v-for="item in studyItems" :key="item[1]" class="planned-item" :aria-label="item[1]+'，未开放'"><span class="an-planned-icon" v-html="icon(item[0])"></span><h3>{{ item[1] }}</h3><span class="unavailable">未开放</span></article></div>
+          <div class="planned-list"><article v-for="item in studyItems" :key="item[1]" class="planned-item" :aria-label="item[1]+'，未开放'"><span class="an-planned-icon" v-html="icon(item[0])"></span><h3>{{ item[1] }}</h3><span class="unavailable">未开放</span></article><button type="button" class="planned-item archive-study-entry" @click="$emit('entry','cabinet')"><span class="an-planned-icon" v-html="icon('cabinet')"></span><h3>档案柜</h3><span class="an-row-arrow" v-html="icon('right')"></span></button></div>
         </template>
         <template v-else-if="view==='worlds'"><p class="room-note">🪼：今天要漂去哪个宇宙呀？</p>
           <p v-if="!character" class="an-empty-world">请先从机密室的老公档案选择角色。</p>
@@ -483,7 +483,7 @@
         emits: ['update:current-view', 'close'],
         setup(props, { emit }) {
             const { ref, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
-            window.RPHubUpdateCheck.useUpdateCheck();
+            window.RPHubUpdateCheck.useUpdateCheck(() => !['cabinet', 'cabinet-source'].includes(props.currentView));
             const isDark = ref(window.RPHubTheme.current === 'dark');
             const syncTheme = event => { isDark.value = event.detail === 'dark'; };
             const toggleTheme = () => window.RPHubTheme.set(isDark.value ? 'light' : 'dark');
