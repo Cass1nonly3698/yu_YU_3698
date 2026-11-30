@@ -10,10 +10,10 @@
     const currentVersionId = parseVersionId(window.RPHubLatestUpdate.id);
     let notifiedVersionId = 0;
 
-    const useUpdateCheck = () => {
+    const useUpdateCheck = (isAllowed = () => true) => {
         let timer = null;
         const check = async () => {
-            if (!apiUrl || currentVersionId === null || document.hidden) return;
+            if (!apiUrl || currentVersionId === null || document.hidden || !isAllowed()) return;
             try {
                 const response = await fetch(`${apiUrl}/v1/version?current=${currentVersionId}`, {
                     cache: 'no-store'
