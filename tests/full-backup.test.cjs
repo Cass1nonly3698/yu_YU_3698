@@ -278,3 +278,24 @@ test('memory citation display preference round-trips encrypted restore with raw 
         assert.ok(after.records.find(r => r.key === 'rp_hub_chat_char-a').value[1].content.endsWith('[M3][M4]'));
     }
 });
+
+test('story starts round-trip inside the original encrypted directory; an older directory restores unmarked', async () => {
+    const sourceEnv=environment(), target=environment(), data=fixture();
+    const branches=s=>s.records.find(row=>row.key==='rp_hub_branches_char-a').value.branches;
+    const manual={version:1,owner:'char-a',world:'side',from:null,method:'manual',offset:0,
+        anchor:{type:'id',role:'user',id:'u-a'}};
+    branches(data)[1].storyBoundary=manual;
+    await seed(sourceEnv,data);
+    const file=await sourceEnv.api.backup(PASSWORD), incoming=await target.api.decrypt(file.text,PASSWORD);
+    const plan=await target.api.preflight(incoming);
+    await target.api.restore(plan,PASSWORD,{planDigest:plan.planDigest});
+    const saved=await target.api.capture();
+    assert.deepEqual(branches(saved)[1].storyBoundary,manual);
+    assert.equal(await target.api.fingerprint(saved),await sourceEnv.api.fingerprint(await sourceEnv.api.capture()));
+    const oldEnv=environment(); await seed(oldEnv,fixture());
+    const old=await target.api.decrypt((await oldEnv.api.backup(PASSWORD)).text,PASSWORD);
+    const priorPlan=await target.api.preflight(old);
+    await target.api.restore(priorPlan,PASSWORD,{planDigest:priorPlan.planDigest,replaceConflicts:true});
+    assert.equal(branches(await target.api.capture())[1].storyBoundary,undefined);
+    assert.equal(await target.api.fingerprint(await target.api.capture()),old.digest);
+});

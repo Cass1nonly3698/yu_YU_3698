@@ -156,7 +156,7 @@ async function verify() {
         await screen('06-dark');passed('原应用深色主题下的书房结果与高亮');
         assert.deepEqual(errors,[]);assert.deepEqual(warnings,[]);
         await fs.writeFile(path.join(output,'ui-'+engine+'.json'),JSON.stringify({engine,cases,statePreserved:true,
-            baseline:'b4d1215',staticResources:resources.map(u=>new URL(u).pathname),writes:audit.writes,
+            baseline:'517aa55',staticResources:resources.map(u=>new URL(u).pathname),writes:audit.writes,
             opens:audit.opens,outbound:audit.web,readKeys:[...new Set(audit.reads)],errors,warnings},null,2));
     } finally {await browser.close();}
 }

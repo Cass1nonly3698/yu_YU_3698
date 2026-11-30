@@ -45,8 +45,8 @@ export async function catalogue(owner) {
     await registeredCharacter(owner);
     const saved = await read('branches_' + owner);
     if (saved !== undefined && !Array.isArray(saved?.branches)) throw new Error(unavailable);
-    const branches = RPHubStoryBranches.normalizeStoryBranches({}, saved);
-    return branches.filter(b => !b.id.includes('__branch__')).map(b => ({id:b.id, name:b.name}));
+    const branches = RPHubStoryBranches.normalizeStoryBranches({uuid:owner}, saved);
+    return branches.filter(b => !b.id.includes('__branch__')).map(b => ({id:b.id, name:b.name, boundary:b.storyBoundary}));
 }
 
 function assertOwner(owner) {
@@ -62,7 +62,7 @@ async function sourcesFor(owner, scope) {
     const selected = scope === 'worlds' ? branches.filter(b => b.id !== MAIN)
         : branches.filter(b => b.id === (scope === MAIN ? MAIN : scope.slice('branch/'.length)));
     if (!selected.length && scope !== 'worlds') throw new Error(stale);
-    return selected.map(b => ({kind:'chat', owner, branch:b.id, label:b.name}));
+    return selected.map(b => ({kind:'chat', owner, branch:b.id, label:b.name,boundary:b.boundary}));
 }
 
 async function loadRows(source) {
@@ -206,11 +206,70 @@ function guard(signal) {
 }
 const pause = () => new Promise(resolve=>setTimeout(resolve,0));
 
-// A cursor is the first undisplayed hit, scoped to a source, not a DOM or combined-floor index.
-export async function search({owner, scope, query, cursor, signal}) {
+const isWorld = source => isChat(source) && source.branch !== MAIN;
+const region = (cut, index) => cut === null ? 'unknown' : index < cut ? 'inherited' : 'unique';
+const revision = source => JSON.stringify(source.boundary ?? null);
+
+async function storyRange(source, rows, selection) {
+    if (!isWorld(source)) return {start:0,end:rows.length,cut:null};
+    // A still-open V1 shell can load this module after an update. Keep complete history accessible.
+    const cut = await RPHubStoryBranches.resolveStoryBoundary?.(source.owner,source.branch,source.boundary,rows) ?? null;
+    if (selection === 'all') return {start:0,end:rows.length,cut};
+    if (cut === null) return {start:0,end:0,cut};
+    return selection === 'inherited' ? {start:0,end:cut,cut} : {start:cut,end:rows.length,cut};
+}
+
+// Read the registered world from its own scope. No use of the active chat or mutable parent.
+export async function readWorldSource(owner, world, signal) {
     guard(signal);
-    const needle=fold(query.trim()), results=[];
-    if (!needle) return {results,next:null};
+    if (world === MAIN) throw new Error(stale);
+    const [source] = await sourcesFor(owner,'branch/'+world);
+    const rows = await loadRows(source);
+    const {cut} = await storyRange(source,rows,'all');
+    guard(signal);
+    return {source,rows,cut};
+}
+
+function sharedContext(rows, cut) {
+    // Use the chat's consecutive-speaker and proactive-turn rules without copying message bodies.
+    const roles = rows.slice(0,cut).map(row => row && {role:row.role,proactive:row.proactive,
+        _preventContextMerge:row._preventContextMerge});
+    const floors=RPHubContextUtils.getPostprocessedChatMessages(roles)
+        .filter(row=>row.role==='user' || row.role==='assistant');
+    let start=floors.length;
+    for (let turns=0;start>0 && turns<2;turns++) {
+        const last=floors[--start];
+        if (last.role==='assistant' && !last.proactive && start>0 && floors[start-1].role==='user') start--;
+    }
+    return floors.slice(start).flatMap(row=>row._sourceIndexes);
+}
+
+function documentLine(source, rows, index, cut, needle='', focus=false) {
+    const row=rows[index], chat=isChat(source), text=body(source,row);
+    return {index,focus,label:rowLabel(row,chat),time:stamp(row,chat),
+        region:isWorld(source)?region(cut,index):null,
+        parts:pieces(text,needle,focus && needle?matchRanges(text,needle)[0]:null,false)};
+}
+
+// An explicit, paged reader also works before the first story-specific message exists.
+export async function browseHistory(owner, world, page, signal) {
+    const {source,rows,cut}=await readWorldSource(owner,world,signal);
+    const end=cut ?? rows.length;
+    const indices=[];
+    for (let i=0;i<end;i++) if (validChat(rows[i])) indices.push(i);
+    const pages=Math.max(1,Math.ceil(indices.length/PAGE_SIZE));
+    const current=Math.min(Math.max(0,page),pages-1);
+    const lines=indices.slice(current*PAGE_SIZE,(current+1)*PAGE_SIZE)
+        .map(index=>documentLine(source,rows,index,cut));
+    return {lines,label:source.label,unknown:cut===null,page:current,pages};
+}
+
+// A cursor is the first undisplayed hit, scoped to a source, not a DOM or combined-floor index.
+export async function search({owner, scope, query, cursor, signal, selection='unique'}) {
+    guard(signal);
+    if (!['unique','all','inherited'].includes(selection)) throw new Error(stale);
+    const needle=fold(query.trim()), results=[], unknown=[];
+    if (!needle) return {results,next:null,unknown};
     const sources=await sourcesFor(owner,scope);
     const first=cursor?sources.findIndex(s=>s.branch===cursor.branch && s.kind===cursor.kind):0;
     if (first<0) throw new Error(stale);
@@ -218,8 +277,12 @@ export async function search({owner, scope, query, cursor, signal}) {
     for (let s=first;s<sources.length;s++) {
         guard(signal);
         const source=sources[s],chat=isChat(source),rows=await loadRows(source);
-        if (s===first && cursor && signature(rows[cursor.index],chat)!==cursor.signature) throw new Error(stale);
-        for (let i=(s===first && cursor ? cursor.index : 0);i<rows.length;i++) {
+        const {start,end,cut}=await storyRange(source,rows,selection);
+        guard(signal);
+        if (isWorld(source) && cut===null) unknown.push(source.label);
+        if (s===first && cursor && (cursor.index<start || cursor.index>=end || cursor.revision!==revision(source)
+            || cursor.selection!==selection || signature(rows[cursor.index],chat)!==cursor.signature)) throw new Error(stale);
+        for (let i=(s===first && cursor ? cursor.index : start);i<end;i++) {
             if (performance.now()>=deadline) {
                 await pause(); guard(signal); deadline=performance.now()+9;
             }
@@ -227,21 +290,24 @@ export async function search({owner, scope, query, cursor, signal}) {
             if (chat && !validChat(row)) continue;
             const text=body(source,row),[range]=matchRanges(text,needle);
             if (!range) continue;
-            if (results.length===PAGE_SIZE) return {results,next:{kind:source.kind,branch:source.branch,index:i,signature:signature(row,chat)}};
-            results.push({source,anchor:anchor(rows,i,chat),label:rowLabel(row,chat),time:stamp(row,chat),
+            if (results.length===PAGE_SIZE) return {results,unknown,next:{selection,revision:revision(source),kind:source.kind,branch:source.branch,index:i,signature:signature(row,chat)}};
+            results.push({source,selection,region:isWorld(source)?region(cut,i):null,anchor:anchor(rows,i,chat),label:rowLabel(row,chat),time:stamp(row,chat),
                 disabled:!chat && !row.enabled,excerpt:pieces(text,needle,range,true)});
         }
     }
     guard(signal);
-    return {results,next:null};
+    return {results,next:null,unknown};
 }
 
-export async function locate(result, query, signal, radius=2) {
+export async function locate(result, query, signal, radius=2, includeShared=false) {
     guard(signal);
     const {source,anchor:key}=result,chat=isChat(source);
     const branch = chat ? (await catalogue(source.owner)).find(b=>b.id===source.branch) : null;
     if (chat && !branch) throw new Error(stale);
-    const rows=await loadRows(source), candidates=[];
+    const current=branch ? {...source,boundary:branch.boundary} : source;
+    if (revision(current)!==revision(source)) throw new Error(stale);
+    const rows=await loadRows(current), candidates=[];
+    const {start,end,cut}=await storyRange(current,rows,result.selection);
     let deadline=performance.now()+9;
     for (let i=0;i<rows.length;i++) {
         if (performance.now()>=deadline) {
@@ -263,13 +329,15 @@ export async function locate(result, query, signal, radius=2) {
     }
     guard(signal);
     const at=candidates[0], lines=[], needle=fold(query.trim());
-    const left=chat?Math.max(0,at-radius):at, right=chat?Math.min(rows.length-1,at+radius):at;
-    for (let i=left;i<=right;i++) {
-        const row=rows[i];
-        if (chat && !validChat(row)) continue;
-        const text=body(source,row), focus=i===at;
-        lines.push({index:i,focus,label:rowLabel(row,chat),time:stamp(row,chat),
-            parts:pieces(text,needle,focus?matchRanges(text,needle)[0]:null,false)});
+    if (at<start || at>=end || (isWorld(source) && result.region!==region(cut,at))) throw new Error(stale);
+    const left=chat?Math.max(start,at-radius):at, right=chat?Math.min(end-1,at+radius):at;
+    const canExpandShared=isWorld(source) && result.selection==='unique' && cut>0 && left===cut;
+    if (canExpandShared && includeShared) {
+        for (const i of sharedContext(rows,cut)) if (validChat(rows[i])) lines.push(documentLine(source,rows,i,cut));
     }
-    return {lines,label:branch?.name || source.label,more:chat && (left>0 || right<rows.length-1)};
+    for (let i=left;i<=right;i++) {
+        if (chat && !validChat(rows[i])) continue;
+        lines.push(documentLine(source,rows,i,cut,needle,i===at));
+    }
+    return {lines,label:branch?.name || source.label,canExpandShared,more:chat && (left>start || right<end-1)};
 }

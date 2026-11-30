@@ -24,5 +24,10 @@ module.exports=function archiveFixture(){
     const books=records.get('rp_hub_characters')[0].worldInfo;
     books.push({comment:'速写簿',keys:['画室','海岸速写'],content:'珍藏于白沙湾画室。封皮是雾蓝色，内页留给旅途中的速写。',enabled:false});
     records.get('rp_hub_global_worldinfo').push({comment:'潮汐手札',keys:['潮汐','速写簿'],content:'每个世界都可以保留一册自己的手札。',enabled:true});
+    for (const world of records.get('rp_hub_branches_char-a').branches.filter(b=>b.id!=='main')) {
+        const rows=records.get('rp_hub_chat_char-a__branch__'+world.id);
+        world.storyBoundary={version:1,owner:'char-a',world:world.id,from:'main',method:'fork',offset:2,
+            anchor:{type:'id',role:rows[1].role,id:rows[1].id}};
+    }
     return data;
 };

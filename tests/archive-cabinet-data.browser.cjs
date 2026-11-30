@@ -43,7 +43,8 @@ async function run(){
             const owner='fixture-owner', key='chat_'+owner,oldBranch=key+'__branch__s';
             const ask=(scope,query,extra={})=>archiveApi.search({owner,scope,query,...extra});
             const failed=async(fn,pattern)=>{try{await fn();return false;}catch(e){return pattern.test(e.message);}};
-            const branchInfo=name=>({branches:[{id:'main'},{id:'s',name}]});
+            const emptyFork=(owner,world)=>({version:1,owner,world,from:'main',method:'fork',offset:0,anchor:null});
+            const branchInfo=name=>({branches:[{id:'main'},{id:'s',name,storyBoundary:emptyFork(owner,'s')}]});
             await putFixture('characters',[{uuid:owner,worldInfo:[{comment:'同名条目',content:'角色独有',keys:['星图']}]},{uuid:'probe-empty'}]);
             await putFixture('branches_'+owner,branchInfo('合成支线'));
             await putFixture(key,[msg('古旧对话')],true);await putFixture(key,[]);
@@ -97,7 +98,8 @@ async function run(){
             const para='清晨，海边的小路还没有行人。我们把昨天的计划分成几行记在纸上，从车站走到画室，再去取那束约好的花。';
             const owner='perf', totals=[];
             await putFixture('characters',[{uuid:owner}]);
-            await putFixture('branches_perf',{branches:[{id:'main'},{id:'a',name:'海湾'},{id:'b',name:'小岛'}]});
+            await putFixture('branches_perf',{branches:[{id:'main'},...['a','b'].map(id=>({id,name:id,
+                storyBoundary:{version:1,owner,world:id,from:'main',method:'fork',offset:0,anchor:null}}))]});
             for(const [key,n] of [['chat_perf',10000],['chat_perf__branch__a',4000],['chat_perf__branch__b',6000]]){
                 const rows=Array.from({length:n},(_,i)=>{
                     const raw=para.repeat(25)+(i%100===0?'共同标记':'')+i;
