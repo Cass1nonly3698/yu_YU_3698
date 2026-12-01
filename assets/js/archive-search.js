@@ -341,3 +341,17 @@ export async function locate(result, query, signal, radius=2, includeShared=fals
     }
     return {lines,label:branch?.name || source.label,canExpandShared,more:chat && (left>start || right<end-1)};
 }
+
+// Use the same registration, boundary, visible text and message identity as the cabinet.
+export function worldMessageAnchor(rows, index) {
+    return anchor(rows, index, true);
+}
+export {readable as worldMessageText};
+export async function readWorldMemory(owner, world, signal) {
+    guard(signal);
+    if (world === MAIN || !(await catalogue(owner)).some(item => item.id === world)) throw new Error(stale);
+    const scope = RPHubStoryBranches.getStoryBranchScopeId(owner, world);
+    const memories = array(await read('classic_memories_' + scope));
+    guard(signal);
+    return memories;
+}

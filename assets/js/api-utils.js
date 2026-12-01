@@ -292,7 +292,8 @@
         try {
             options.onBeforeRequest?.();
             // Only explicitly opted-in calls get an attempt-specific message copy.
-            const messages = options.mapRequestMessages?.(options.messages, attempt) ?? options.messages;
+            const mapped = options.mapRequestMessages?.(options.messages, attempt);
+            const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
             return await withApiResponse({ ...options, onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
