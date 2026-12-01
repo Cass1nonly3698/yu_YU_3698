@@ -53,7 +53,7 @@ const log=[], good=x=>console.log('PASS '+x);
    const db=RPHubStorage.getMainDb();
    window.rd=k=>new Promise(resolve=>{const r=db.transaction('store').objectStore('store').get('rp_hub_'+k);r.onsuccess=()=>resolve(r.result)});
    window.wr=(k,v)=>new Promise((resolve,reject)=>{const tx=db.transaction('store','readwrite');tx.objectStore('store').put(v,'rp_hub_'+k);tx.oncomplete=resolve;tx.onerror=reject});
-   window.recall=await import('/assets/js/world-recall.js?v=1');
+   window.recall=await import('/assets/js/world-recall.js?v=3');
   });
   await installReaders();
   await page.evaluate(async()=>{
@@ -62,8 +62,10 @@ const log=[], good=x=>console.log('PASS '+x);
     dir.branches.find(b=>b.id===id).storyBoundary=await RPHubStoryBranches.makeStoryBoundary({owner:'char-a',world:id,from:'main',method:'fork',offset:n},await rd('chat_char-a__branch__'+id));
    }
    await wr('branches_char-a',dir);
-   window.recall=await import('/assets/js/world-recall.js?v=1');
+   window.recall=await import('/assets/js/world-recall.js?v=3');
   });
+  const titles=await page.evaluate(()=>['白礁','重温白礁','新编一个白礁番外'].map(q=>recall.namesWorld(q,[{id:'side',name:'白礁'}])));
+  assert.deepEqual(titles,[true,true,false]);
   const select=(query,extra={})=>page.evaluate(({query,extra})=>recall.select({owner:'char-a',query,...extra}),{query,extra});
   const ask=async q=>{const start=log.length;await appEval(page,async(app,q)=>{app.userInput=q;await app.sendMessage()},q);
    const requests=log.slice(start).filter(r=>r.kind==='chat');assert.ok(requests.length,'正常聊天入口应发出模拟请求');return JSON.stringify(requests.at(-1).q.messages)};
@@ -82,10 +84,29 @@ const log=[], good=x=>console.log('PASS '+x);
   assert.deepEqual(await select('还记得喝果汁吗？',{embedding:vector}),[]);
   assert.ok((await select('白礁番外的信物是什么？',{embedding:vector})).some(x=>x.ref.memoryId==='memory-side'));
   for(const v of [{...vector,model:'different'},{...vector,apiUrl:'other'},{...vector,vector:[1]}])
-    assert.deepEqual(await select('白礁番外的信物是什么？',{embedding:v}),[]);
+    assert.ok(!(await select('番外的信物是什么？',{embedding:v})).length);
   for(const b of [{fragments:1,tokens:600},{fragments:3,tokens:10}]){
-    const list=await select('白礁番外的潮汐灯塔',{budget:b});assert.ok(list.length<=b.fragments);if(b.tokens===10)assert.equal(list.length,0);
+    const list=await select('白礁番外的潮汐灯塔',{budget:b});assert.ok(list.length<=b.fragments || list.every(p=>p.ref.range.whole));if(b.tokens===10)assert.equal(list.length,0);
   }
+  const expanded=await page.evaluate(async()=>{
+      const key='chat_char-a__branch__side',before=await rd(key);
+      const text=('蓝帆越过河湾。'.repeat(730))+'霜叶信物在晚钟之后出现。';
+      try{
+          await wr(key,[...before,{id:'wide-panel',role:'assistant',content:text}]);
+          const query='《白礁》里的霜叶信物呢？',base=recall.requestBudget([],query,[],true);
+          const full=await recall.select({owner:'char-a',query,namedIntent:true,budget:base});
+          const late=await recall.fitRequest(full,{...base,tokens:250,total:440},query);
+          const verified=await recall.refresh(late,'char-a');
+          if(!verified.some(p=>p.excerpt.includes('霜叶信物')) || recall.measureQuotes(recall.quotes(verified)).total>440)
+              throw Error('最终请求空间缩小时仍应能核验节选与预算');
+          const tight=await recall.select({owner:'char-a',query,namedIntent:true,budget:{...base,tokens:600,total:900}});
+          const packed=recall.requestBudget([{role:'system',content:'合'.repeat(30000)}],query,[],true);
+          const empty=await recall.select({owner:'char-a',query,namedIntent:true,budget:packed});
+          return {full:full.some(p=>p.excerpt===text),tight:tight.some(p=>p.excerpt.includes('霜叶信物')) && !tight.some(p=>p.ref.range.whole),
+              noRoom:packed.total===0 && empty.length===0};
+      }finally{await wr(key,before)}
+  });
+  assert.deepEqual(expanded,{full:true,tight:true,noRoom:true});
   const readonlyProbe=await page.evaluate(async()=>{
     const original=IDBDatabase.prototype.transaction, seen=[];
     IDBDatabase.prototype.transaction=function(store,mode,...rest){seen.push(mode||'readonly');return original.call(this,store,mode,...rest)};
@@ -98,7 +119,7 @@ const log=[], good=x=>console.log('PASS '+x);
     let m=await rd('classic_memories_char-a__branch__side');m[0].summary='继承暗号为青铜铃。';
     await wr('classic_memories_char-a__branch__side',m);
   });
-  assert.deepEqual(await select('白礁番外的青铜铃'),[]);
+  assert.ok((await select('白礁番外的青铜铃')).every(p=>!p.excerpt.includes('青铜铃')));
   assert.deepEqual(await page.evaluate(p=>recall.refresh([p],'char-a'),first),[]);
   await page.evaluate(async text=>{
     let m=await rd('classic_memories_char-a__branch__side');m[0].summary=text;
@@ -163,6 +184,21 @@ const log=[], good=x=>console.log('PASS '+x);
     await appEval(restored.page,app=>app.openMessageCitations(app.chatHistory.find(r=>r.worldRecallSources?.length)));
     await restored.page.getByText('本轮参考 · 白礁',{exact:true}).first().waitFor();
     assert.equal(await appEval(restored.page,app=>app.memorySettings.worldRecall),true);
+    const restoredRefs=await appEval(restored.page,app=>app.chatHistory.find(r=>r.worldRecallSources?.length).worldRecallSources);
+    assert.deepEqual(restoredRefs,refs,'加密还原保留每个正文位置及追问起点');
+    const compatibility=await restored.page.evaluate(async refs=>{
+        const api=await import('/assets/js/world-recall.js?v=3'),r=refs.find(ref=>ref.range.focus);
+        const {range,...legacy}=r;
+        const live=await api.resolve(legacy,'char-a');
+        const next=await api.continueRecall([legacy],'char-a');
+        const replay=await api.replay(refs,'char-a',undefined,api.requestBudget([], '', [],true));
+        assertReplay(replay,refs);
+        function assertReplay(picks,original){
+            if(picks.length!==original.length || !picks.some(p=>p.type.includes('仅作背景') && p.excerpt.includes('钥匙')))throw Error('工具续接需要保留原提问性质');
+        }
+        return {readsOld:live.texts.some(s=>s.includes('白色贝壳')),later:next.some(p=>p.excerpt.includes('尚未启程'))};
+    },restoredRefs);
+    assert.deepEqual(compatibility,{readsOld:true,later:true});
     const original=await require('node:fs/promises').readFile(require('node:path').join(root,'assets/js/app.js'),'utf8');
     const rollback=original.replace('const worldRecallAvailable = true;', 'const worldRecallAvailable = false;');
     assert.notEqual(original,rollback);
@@ -224,7 +260,7 @@ const log=[], good=x=>console.log('PASS '+x);
   const live=()=>page.evaluate(async({ref,owner})=>{try{return await recall.resolve(ref,owner)}catch{return null}},{ref,owner});
   await page.evaluate(async()=>{let m=await rd('classic_memories_char-a__branch__side');m[0].enabled=false;await wr('classic_memories_char-a__branch__side',m)});
   assert.equal(await live(),null);
-  assert.deepEqual(await select('白礁番外的潮汐灯塔'),[]);
+  assert.ok((await select('白礁番外的潮汐灯塔')).every(p=>!p.excerpt.includes('灯塔') && !p.ref.memoryId));
   await page.evaluate(async()=>{let m=await rd('classic_memories_char-a__branch__side');m[0].enabled=true;await wr('classic_memories_char-a__branch__side',m);
     let rows=await rd('chat_char-a__branch__side');rows[3].content='潮汐灯塔的钥匙改放银盒。';await wr('chat_char-a__branch__side',rows)});
   assert.equal(await live(),null);

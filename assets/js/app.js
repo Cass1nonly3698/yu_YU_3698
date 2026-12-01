@@ -4383,7 +4383,7 @@ const app = createApp({
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
-        const loadWorldRecall = () => import('./world-recall.js?v=1');
+        const loadWorldRecall = () => import('./world-recall.js?v=3');
         const worldRecallAvailable = true; // A compatibility rollback keeps attribution readers and disables new recall.
         const worldDiscussionNote = '主线对话曾提及独立平行世界，剧情细节须按需核验原世界。';
         const localWorldDiscussionText = message => {
@@ -4914,9 +4914,11 @@ const app = createApp({
                         const namedIntent = worldApi.namesWorld(userQuery,storyBranches.value);
                         const previous = chatHistory.value[latestUserIndex-1];
                         worldDiscussion = worldApi.explicitWorld(userQuery) || namedIntent;
-                        if (previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery)) {
+                        if (!namedIntent && previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery)) {
                             worldDiscussion = true;
-                            worldPicks = await worldApi.continueRecall(previous.worldRecallSources || [],generationCharacterId,requestSignal);
+                            const budget = worldApi.requestBudget(messages,userQuery,requestTools);
+                            worldPicks = await worldApi.continueRecall(previous.worldRecallSources || [],generationCharacterId,requestSignal,
+                                budget,userQuery);
                         } else if (namedIntent || worldApi.intent(userQuery)) {
                             function* mainlineTexts() {
                                 for (const row of chatHistory.value)
@@ -4925,6 +4927,7 @@ const app = createApp({
                                     if (!item.worldDiscussion) yield item.summary;
                             }
                             worldPicks = await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent,
+                                budget:worldApi.requestBudget(messages,userQuery,requestTools,namedIntent),
                                 embedding:existingQueryEmbedding,signal:requestSignal,localTexts:mainlineTexts(),
                                 previousTopic:previous?.worldDiscussion && chatHistory.value[latestUserIndex-2]?.role==='user'
                                     ? chatHistory.value[latestUserIndex-2].content : ''});
@@ -4934,7 +4937,8 @@ const app = createApp({
                 if (allowWorldRecall() && continuationTargetMessage?.worldRecallSources?.length) {
                     try {
                         worldApi = await loadWorldRecall();
-                        worldPicks = await worldApi.continueRecall(continuationTargetMessage.worldRecallSources,generationCharacterId,requestSignal);
+                        worldPicks = await worldApi.replay(continuationTargetMessage.worldRecallSources,generationCharacterId,requestSignal,
+                                worldApi.requestBudget(messages,userQuery,requestTools,true));
                     } catch (error) { if (requestSignal.aborted) throw error; }
                 }
                 if ((worldPicks.length || continuationTargetMessage?.worldDiscussion) && requestTools.some(isWebActiveTool)) {
@@ -5004,7 +5008,10 @@ const app = createApp({
                     if (requestSignal.aborted) return outgoing;
                     if (worldDiscussion && !liveWorldPicks.length && allowWorldRecall()) {
                         // No verified source (including conflicting worlds): don't fill gaps with invented facts.
-                        outgoing = withWorldInstruction(outgoing,'用户提到了平行世界。本轮没有核验到对应剧情，细节不清楚时自然询问，不补写为主线经历。');
+                        const note=worldApi?.followup(userQuery)
+                            ? '用户正在追问已经谈起的番外。本轮没有核验到更晚的剧情，别虚构后续，也别因此否认记得这篇番外。'
+                            : '用户提到了平行世界。本轮没有核验到对应剧情，细节不清楚时自然询问，不补写为主线经历。';
+                        outgoing = withWorldInstruction(outgoing,note);
                     }
                     if (worldDiscussion && sameScope() && latestUserMessage) latestUserMessage.worldDiscussion = true;
                     const withoutMailboxClock = now => {
@@ -5039,6 +5046,11 @@ const app = createApp({
                         liveWorldPicks = allowWorldRecall() ? await worldApi.refresh(worldPicks,generationCharacterId,requestSignal) : [];
                         if (!sameScope() || requestSignal.aborted) throw createAbortReason();
                         if (!allowWorldRecall()) liveWorldPicks = [];
+                        const room=worldApi.requestBudget(outgoing,userQuery,buildActiveToolDefinitions(requestTools),true);
+                        const fitting=await worldApi.fitRequest(liveWorldPicks,room,userQuery,requestSignal);
+                        if (fitting!==liveWorldPicks) liveWorldPicks=await worldApi.refresh(fitting,generationCharacterId,requestSignal);
+                        if (!sameScope() || requestSignal.aborted) throw createAbortReason();
+                        if (!allowWorldRecall()) liveWorldPicks=[];
                         worldDiscussion ||= liveWorldPicks.length > 0;
                         const index = inputIndex >= 0 ? inputIndex+2 : latestUserSlot;
                         const slot = outgoing[index];
@@ -8735,8 +8747,11 @@ const app = createApp({
             const items = [], seen = new Set();
             for (const {ref,label} of entries) {
                 if (request !== citationRequest) return;
-                if (!ref || ref.owner !== owner || seen.has(JSON.stringify(ref))) continue;
-                seen.add(JSON.stringify(ref));
+                if (!ref || ref.owner !== owner) continue;
+                const {range, ...sourceRef} = ref;
+                const key = JSON.stringify(sourceRef);
+                if (seen.has(key)) continue;
+                seen.add(key);
                 try {
                     const live = await (await loadWorldRecall()).resolve(ref,owner);
                     items.push({no:'world-'+items.length, turnLabel:label+' · '+live.name,
