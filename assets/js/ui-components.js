@@ -1341,7 +1341,7 @@
                         <div class="choice-modal__head">
                             <div>
                                 <h3>记忆依据</h3>
-                                <p>这条回复标注的记忆来源</p>
+                                <p>{{ items.some(item => String(item.no).startsWith('world-')) ? '本轮参考的记忆来源' : '这条回复标注的记忆来源' }}</p>
                             </div>
                             <button type="button" @click="$emit('close')" class="modal-close-button" aria-label="关闭">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>

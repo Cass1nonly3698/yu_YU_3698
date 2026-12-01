@@ -299,3 +299,33 @@ test('story starts round-trip inside the original encrypted directory; an older 
     assert.equal(branches(await target.api.capture())[1].storyBoundary,undefined);
     assert.equal(await target.api.fingerprint(await target.api.capture()),old.digest);
 });
+
+test('world recall preference and pointers on chat and compressed children survive encrypted V1 restore; older archives stay opt-in', async () => {
+    const fresh=environment(), to=environment(), data=fixture();
+    const get=(snapshot,key)=>snapshot.records.find(r=>r.key==='rp_hub_'+key).value;
+    const main=get(data,'chat_char-a'), compressed=get(data,'classic_memories_char-a').find(m=>m.secondaryCompressed);
+    const boundary={version:1,owner:'char-a',world:'side',from:'main',method:'fork',offset:0,anchor:null};
+    get(data,'branches_char-a').branches.find(b=>b.id==='side').storyBoundary=boundary;
+    const refs=[{owner:'char-a',world:'side',boundary,anchors:[{id:'a-a',index:1,signature:'synthetic-source-fingerprint',left:'',right:''}]}];
+    main[0].worldDiscussion=true;
+    Object.assign(main[1],{worldDiscussion:true,worldRecallSources:refs});
+    Object.assign(compressed.sourceMemories[0],{worldDiscussion:true,worldRecallSources:refs});
+    get(data,'memory_settings').worldRecall=true;
+    await seed(fresh,data);
+    const encrypted=await fresh.api.backup(PASSWORD);
+    assert.equal(JSON.parse(encrypted.text).version,1);
+    assert.ok(!encrypted.text.includes('synthetic-source-fingerprint'));
+    const incoming=await to.api.decrypt(encrypted.text,PASSWORD), plan=await to.api.preflight(incoming);
+    assert.equal((await to.api.restore(plan,PASSWORD,{planDigest:plan.planDigest})).status,'verified');
+    const restored=await to.api.capture();
+    assert.equal(await to.api.fingerprint(restored),await fresh.api.fingerprint(await fresh.api.capture()));
+    assert.deepEqual(get(restored,'chat_char-a')[1].worldRecallSources,refs);
+    assert.deepEqual(get(restored,'classic_memories_char-a').find(m=>m.secondaryCompressed).sourceMemories[0].worldRecallSources,refs);
+    assert.equal(get(restored,'memory_settings').worldRecall,true);
+    const old=environment(), empty=environment();
+    await seed(old);
+    const legacy=await empty.api.decrypt((await old.api.backup(PASSWORD)).text,PASSWORD);
+    const oldPlan=await empty.api.preflight(legacy);
+    await empty.api.restore(oldPlan,PASSWORD,{planDigest:oldPlan.planDigest});
+    assert.equal(get(await empty.api.capture(),'memory_settings').worldRecall,undefined);
+});

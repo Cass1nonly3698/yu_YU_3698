@@ -957,8 +957,8 @@
                                                 </path>
                                             </svg>
                                         </button>
-                                        <button v-if="messageMemoryCitationNos(msg)"
-                                            @click="showMemoryCitation(messageMemoryCitationNos(msg))"
+                                        <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)"
+                                            @click="openMessageCitations(msg)"
                                             class="message-style-filter-button" title="查看这条回复的记忆依据">
                                             记忆依据
                                         </button>
@@ -2479,6 +2479,14 @@
                                 </button>
                             </div>
                         </div>
+                        <label v-if="worldRecallAvailable" class="flex items-center justify-between gap-3 mb-3">
+                            <span><b class="text-sm">主线跨世界记忆召回</b>
+                                <small class="block text-xs text-gray-500">开启记忆系统后，主线可在你提起往事时，将相关平行世界片段提供给当前聊天模型。</small></span>
+                            <span class="relative inline-flex">
+                                <input type="checkbox" aria-label="主线跨世界记忆召回" v-model="memorySettings.worldRecall" class="settings-toggle-input sr-only">
+                                <span class="settings-toggle settings-toggle--compact"></span>
+                            </span>
+                        </label>
                         <div v-if="memorySettings.enabled" class="mb-3 animate-fade-in">
                             <div class="segmented-switch segmented-switch--compact w-full">
                                 <div class="segmented-switch__indicator"
@@ -2859,7 +2867,7 @@
             @update-field="editingWorldInfo.data[$event.field] = $event.value"
             @update-keys="updateEditingWorldInfoKeys"></world-info-editor-modal>
 
-        <memory-citation-modal :items="memoryCitationItems" @close="memoryCitationNos = []"></memory-citation-modal>
+        <memory-citation-modal :items="memoryCitationItems" @close="closeMemoryCitation"></memory-citation-modal>
 
         <context-viewer-modal :show="showContextViewerModal" :floors="chatRoundStats.floors"
             :total-length="lastContextTotalLength" :world-infos="lastTriggeredWorldInfos"

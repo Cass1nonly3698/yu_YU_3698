@@ -1176,6 +1176,7 @@ const app = createApp({
         const classicMemoryPage = ref(1);
         const memorySettings = reactive({
             enabled: false,
+            worldRecall: false,
             mode: MEMORY_MODE_CLASSIC,
             embeddingModel: '',
             classicModel: '',
@@ -1230,10 +1231,11 @@ const app = createApp({
             if (!memorySettings.classicModel && memorySettings.model) {
                 memorySettings.classicModel = String(memorySettings.model).trim();
             }
-            const fields = new Set(['enabled', 'mode', 'embeddingModel', 'classicModel', 'summaryKeepFloors', 'classicConcurrency']);
+            const fields = new Set(['enabled', 'worldRecall', 'mode', 'embeddingModel', 'classicModel', 'summaryKeepFloors', 'classicConcurrency']);
             Object.keys(memorySettings).forEach(key => {
                 if (!fields.has(key)) delete memorySettings[key];
             });
+            memorySettings.worldRecall = memorySettings.worldRecall === true;
             // 只迁移旧模式选择，不读取旧分片。
             memorySettings.mode = [MEMORY_MODE_ENHANCED, 'vector'].includes(memorySettings.mode)
                 ? MEMORY_MODE_ENHANCED : MEMORY_MODE_CLASSIC;
@@ -1771,8 +1773,18 @@ const app = createApp({
 
         // Auto-save memory settings when changed (debounced to avoid lag on slider drag)
         let _memorySettingsSaveTimer = null;
+        let lastWorldRecall = memorySettings.worldRecall;
         watch(memorySettings, () => {
             clearTimeout(_memorySettingsSaveTimer);
+            const consentChanged = lastWorldRecall !== memorySettings.worldRecall;
+            lastWorldRecall = memorySettings.worldRecall;
+            if (_initComplete && consentChanged) {
+                saveMemorySettingsNow().catch(() => {
+                    if (lastWorldRecall) memorySettings.worldRecall = false;
+                    showToast('跨世界记忆偏好保存失败，请确认本机存储可用后重试。','error');
+                });
+                return;
+            }
             _memorySettingsSaveTimer = setTimeout(() => {
                 saveMemorySettingsNow().catch(e => console.error('Save memory settings failed:', e));
             }, 500);
@@ -3646,7 +3658,7 @@ const app = createApp({
             const sources = Array.isArray(message._sourceIndexes)
                 ? message._sourceIndexes.map(index => chatHistory.value[index])
                 : [message];
-            return sources.flatMap(source => source?.imageAttachments || []);
+            return sources.flatMap(source => source?.worldDiscussion ? [] : source?.imageAttachments || []);
         };
         const appendMessageImageDescriptions = (message, content) => {
             const descriptions = getMessageImages(message).map((image, index) =>
@@ -3978,7 +3990,7 @@ const app = createApp({
             const normalizedUiTemplateAnalysisDepth = Number.isFinite(uiTemplateAnalysisDepth)
                 ? Math.max(4, Math.min(10, uiTemplateAnalysisDepth))
                 : 4;
-            const sourceMessages = getPostprocessedChatMessages(contextMessages, { includeSystem: false })
+            const sourceMessages = getPostprocessedChatMessages(contextMessages.map(localMessage), { includeSystem: false })
                 .map(m => ({
                     role: m.role,
                     name: m.role === 'user' ? user.name : (m.name || currentCharacter.value.name),
@@ -4371,6 +4383,21 @@ const app = createApp({
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
+        const loadWorldRecall = () => import('./world-recall.js?v=1');
+        const worldRecallAvailable = true; // A compatibility rollback keeps attribution readers and disables new recall.
+        const worldDiscussionNote = '主线对话曾提及独立平行世界，剧情细节须按需核验原世界。';
+        const localWorldDiscussionText = message => {
+            if (!message?.worldDiscussion) return message?.content || '';
+            if (message.role !== 'user') return worldDiscussionNote;
+            // Retain an explicitly separate mainline statement as the user's words, never as a verified event.
+            const local = String(message.content || '').split(/[。！？；;\n]/u)
+                .map(s => s.trim()).filter(s => /^(?:另外[，,]?)?(?:回到主线|主线(?:里|中|这边)?[，,:：]|现实(?:里|中|这边)[，,:：]?)/u.test(s));
+            return [worldDiscussionNote,...local.map(s => '用户在主线说：'+s)].join('\n');
+        };
+        const localMessage = message => !message?.worldDiscussion ? message : {
+            role:message.role, id:message.id, name:message.name, proactive:message.proactive,
+            _preventContextMerge:message._preventContextMerge, content:localWorldDiscussionText(message)
+        };
         const generateResponse = async (startTime = null, options = {}) => {
             const proactive = options.proactive || null;
             const mailbox = proactive?.mailbox === true;
@@ -4387,7 +4414,17 @@ const app = createApp({
             const obfuscateInput = !proactive && /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const requestTools = !proactive && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
+            const userQuery = String(latestUserMessage?.content || '');
+            const requestBranch = activeStoryBranchId.value;
+            const sameScope = () => currentCharacter.value?.uuid === generationCharacterId
+                && activeStoryBranchId.value === requestBranch && chatHistory.value[latestUserIndex] === latestUserMessage;
+            const allowWorldRecall = () => {
+                if (!worldRecallAvailable || !memorySettings.enabled || memorySettings.worldRecall !== true || proactive ||
+                    requestBranch !== STORY_BRANCH_MAIN_ID || !sameScope()) return false;
+                try { return !localStorage.getItem('rp_hub_full_backup_pending_v1'); } catch { return false; }
+            };
+            let worldApi, worldPicks = [], liveWorldPicks = [], worldDiscussion = false;
+            let requestTools = !proactive && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -4432,7 +4469,7 @@ const app = createApp({
 
             // 中途检索的 assistant 已由原生调用消息携带，不能再作为普通聊天重复注入。
             const postprocessedChatHistory = getPostprocessedChatMessages(chatHistory.value.map(message => (
-                message === continuationTargetMessage ? null : message
+                message === continuationTargetMessage ? null : (message === latestUserMessage && !proactive ? message : localMessage(message))
             )), { includeSystem: false });
             const {
                 entries: budgetedEntries,
@@ -4693,6 +4730,7 @@ const app = createApp({
                         : [m];
                     const cleanSourceContent = (source) => {
                         // Remove internal thinking/COT from history before sending, then restore only the retained recent blocks.
+                        if (source.worldDiscussion && (source !== latestUserMessage || proactive)) return localWorldDiscussionText(source);
                         const parsedData = parseCot(source.content || '');
                         let content = stripUiTemplateContextInjection(parsedData.main);
                         if (!settings.uiTemplateEnabled || !settings.uiTemplateMainModelAnalysis) content = stripUiTemplateUpdateBlock(content);
@@ -4828,10 +4866,17 @@ const app = createApp({
                 isReasoningAutoCollapsed: false
             });
 
+            const tagWorldDiscussion = message => {
+                if (!worldDiscussion || !sameScope()) return;
+                message.worldDiscussion = true;
+                if (latestUserMessage) latestUserMessage.worldDiscussion = true;
+                if (liveWorldPicks.length) message.worldRecallSources = liveWorldPicks.map(p => p.ref);
+            };
             const ensureAssistantMessage = (content = '', reasoning = '') => {
                 if (assistantMessage) return assistantMessage;
                 if (continuingAssistantMessage) {
                     assistantMessage = prepareAssistantMessageForAppend(continuingAssistantMessage);
+                    tagWorldDiscussion(assistantMessage);
                     if (reasoning) appendAssistantText(assistantMessage, 'reasoning', reasoning);
                     if (content) appendAssistantText(assistantMessage, 'content', content);
                     isReceiving.value = true;
@@ -4839,6 +4884,7 @@ const app = createApp({
                 }
 
                 assistantMessage = createAssistantMessage(content, reasoning);
+                tagWorldDiscussion(assistantMessage);
                 if (!mailbox && attemptRealTime) newTimedReplies.add(assistantMessage);
                 if (!mailbox) chatHistory.value.push(assistantMessage);
                 isReceiving.value = !mailbox;
@@ -4855,12 +4901,48 @@ const app = createApp({
 
             try {
                 // 召回与主请求共用取消处理，避免停止时遗漏状态和计时器的清理。
+                let existingQueryEmbedding;
                 if (memorySettings.enabled && memorySettings.mode === MEMORY_MODE_ENHANCED) {
-                    const recalled = await selectEnhancedMemories(requestSignal);
+                    const recalled = await selectEnhancedMemories(requestSignal, embedding => { existingQueryEmbedding = embedding; }, proactive);
                     messages = appendEnhancedMemoryRecall(messages, recalled);
                 }
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
 
+                if (allowWorldRecall() && !activeToolDepth && !continuationTargetMessage && latestUserMessage) {
+                    try {
+                        worldApi = await loadWorldRecall();
+                        const namedIntent = worldApi.namesWorld(userQuery,storyBranches.value);
+                        const previous = chatHistory.value[latestUserIndex-1];
+                        worldDiscussion = worldApi.explicitWorld(userQuery) || namedIntent;
+                        if (previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery)) {
+                            worldDiscussion = true;
+                            worldPicks = await worldApi.continueRecall(previous.worldRecallSources || [],generationCharacterId,requestSignal);
+                        } else if (namedIntent || worldApi.intent(userQuery)) {
+                            function* mainlineTexts() {
+                                for (const row of chatHistory.value)
+                                    if (row && row!==latestUserMessage && !row.worldDiscussion) yield row.content;
+                                for (const item of getSummarySources(classicMemories.value))
+                                    if (!item.worldDiscussion) yield item.summary;
+                            }
+                            worldPicks = await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent,
+                                embedding:existingQueryEmbedding,signal:requestSignal,localTexts:mainlineTexts(),
+                                previousTopic:previous?.worldDiscussion && chatHistory.value[latestUserIndex-2]?.role==='user'
+                                    ? chatHistory.value[latestUserIndex-2].content : ''});
+                        }
+                    } catch (error) { if (requestSignal.aborted) throw error; }
+                }
+                if (allowWorldRecall() && continuationTargetMessage?.worldRecallSources?.length) {
+                    try {
+                        worldApi = await loadWorldRecall();
+                        worldPicks = await worldApi.continueRecall(continuationTargetMessage.worldRecallSources,generationCharacterId,requestSignal);
+                    } catch (error) { if (requestSignal.aborted) throw error; }
+                }
+                if ((worldPicks.length || continuationTargetMessage?.worldDiscussion) && requestTools.some(isWebActiveTool)) {
+                    requestTools = requestTools.filter(tool=>!isWebActiveTool(tool));
+                    if (activeToolPrompt) messages = messages.map(m=>m.role==='system' && typeof m.content==='string'
+                        ? {...m,content:m.content.replace(activeToolPrompt,buildActiveToolSystemPrompt(requestTools))} : m);
+                }
+                worldDiscussion ||= !!(continuationTargetMessage?.worldDiscussion || latestUserMessage?.worldDiscussion && !proactive);
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const latestUserSlot = proactive ? -1 : messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex));
@@ -4879,7 +4961,7 @@ const app = createApp({
                 }
 
                 // 必须在正则、角色合并和记忆处理之后追加，保留 tool_call_id 及服务端签名。
-                messages.push(...activeToolMessages);
+                if (!continuationTargetMessage?.worldDiscussion || worldPicks.length) messages.push(...activeToolMessages);
                 if (proactive) messages.push({ role: 'system', content: proactive.instruction });
                 // 上下文查看器的数据只给弹窗用，长对话里整理一次要上百毫秒，等请求发出后再做。
                 const contextViewerInput = { messages, budgetedEntries, triggeredEntries, postprocessedChatHistory, worldInfoSettings };
@@ -4911,9 +4993,20 @@ const app = createApp({
                         lastTriggeredWorldInfos.value = contextViewerState.triggeredWorldInfos;
                     }, 0);
                 };
+                const withWorldInstruction = (outgoing, note) => {
+                    const copy = outgoing.slice(), i = copy.findIndex(m=>m.role==='system');
+                    if (i<0) copy.unshift({role:'system',content:note});
+                    else copy[i] = {...copy[i],content:copy[i].content+'\n\n'+note};
+                    return copy;
+                };
                 const mapRequestMessages = (outgoing, attempt) => {
                     attemptRealTime = null;
                     if (requestSignal.aborted) return outgoing;
+                    if (worldDiscussion && !liveWorldPicks.length && allowWorldRecall()) {
+                        // No verified source (including conflicting worlds): don't fill gaps with invented facts.
+                        outgoing = withWorldInstruction(outgoing,'用户提到了平行世界。本轮没有核验到对应剧情，细节不清楚时自然询问，不补写为主线经历。');
+                    }
+                    if (worldDiscussion && sameScope() && latestUserMessage) latestUserMessage.worldDiscussion = true;
                     const withoutMailboxClock = now => {
                         if (!mailbox || !Number.isFinite(proactive.lastInteraction)) return outgoing;
                         const copy = outgoing.slice();
@@ -4942,7 +5035,30 @@ const app = createApp({
                     model: requestModel,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
-                    mapRequestMessages,
+                    mapRequestMessages: worldPicks.length ? async (outgoing, attempt) => {
+                        liveWorldPicks = allowWorldRecall() ? await worldApi.refresh(worldPicks,generationCharacterId,requestSignal) : [];
+                        if (!sameScope() || requestSignal.aborted) throw createAbortReason();
+                        if (!allowWorldRecall()) liveWorldPicks = [];
+                        worldDiscussion ||= liveWorldPicks.length > 0;
+                        const index = inputIndex >= 0 ? inputIndex+2 : latestUserSlot;
+                        const slot = outgoing[index];
+                        if (!liveWorldPicks.length || !slot || !['user','tool'].includes(slot.role)) {
+                            liveWorldPicks = [];
+                            return mapRequestMessages(outgoing,attempt);
+                        }
+                        // Keep quotations at data priority. Only the fixed scope rule enters the system prompt.
+                        const records = {平行世界资料:worldApi.quotes(liveWorldPicks)};
+                        const appendix = '\n\n'+JSON.stringify(records);
+                        const copy = outgoing.slice();
+                        if (inputIndex >= 0) {
+                            copy[index] = {...slot,content:JSON.stringify({...JSON.parse(slot.content),...records})};
+                        } else {
+                            const content = Array.isArray(slot.content)
+                                ? [...slot.content,{type:'text',text:appendix}] : slot.content+appendix;
+                            copy[index] = {...slot,content};
+                        }
+                        return withWorldInstruction(mapRequestMessages(copy,attempt),worldApi.contextRule);
+                    } : mapRequestMessages,
                     logResponse: true,
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
@@ -5021,7 +5137,7 @@ const app = createApp({
 
                 if (assistantMessage) {
                     generatedAssistantMessageId = assistantMessage.id;
-                    if (!mailbox && !toolResponse && settings.uiTemplateEnabled && settings.uiTemplateMainModelAnalysis) {
+                    if (!mailbox && !toolResponse && !worldDiscussion && settings.uiTemplateEnabled && settings.uiTemplateMainModelAnalysis) {
                         applyMainModelUiTemplateUpdates(assistantMessage, requestModel);
                     }
 
@@ -5319,7 +5435,7 @@ const app = createApp({
             const sources = indexes.length
                 ? indexes.map(index => chatHistory.value[index]).filter(source => source?.role === message.role)
                 : [message];
-            return sources.map(source => appendMessageImageDescriptions(source,
+            return sources.map(source => source.worldDiscussion ? localWorldDiscussionText(source) : appendMessageImageDescriptions(source,
                 stripMemoryCitations(stripNextResponsePrompt(stripUiTemplateContextInjection(parseCot(source.content || '').main)))
             )).filter(Boolean).join('\n\n');
         };
@@ -5374,15 +5490,21 @@ const app = createApp({
 
             const sourceUserIds = getClassicTurnSourceIds(targetTurn, 'user');
             const sourceAssistantIds = getClassicTurnSourceIds(targetTurn, 'assistant');
+            const marked = [...(targetTurn.user?._sourceIndexes || []),...(targetTurn.assistant?._sourceIndexes || [])]
+                .map(i => chatHistory.value[i]).filter(row => row?.worldDiscussion);
+            const discussion = marked.length ? {worldDiscussion:true,
+                worldRecallSources:marked.flatMap(row => row.worldRecallSources || []),
+                localSummary:[...new Set(marked.map(localWorldDiscussionText))].join('\n')} : {};
             return {
                 characterId: currentCharacter.value.uuid,
                 storyScopeId: getCurrentStoryBranchScopeId(),
                 epoch: _classicExtractionEpoch,
                 turn: targetTurn.turn,
                 contextTurns,
+                ...discussion,
                 sourceUserIds,
                 sourceAssistantIds,
-                sourceUserText: (targetTurn.user?._sourceIndexes || [])
+                sourceUserText: marked.length ? targetContext.userContent : (targetTurn.user?._sourceIndexes || [])
                     .map(index => chatHistory.value[index])
                     .filter(message => message?.role === 'user')
                     .map(message => String(message.content || ''))
@@ -5410,6 +5532,7 @@ const app = createApp({
         };
 
         const requestClassicMemorySummary = async (job, signal) => {
+            if (job.worldDiscussion) return job.localSummary;
             const requestMessages = [{
                 role: 'system',
                 content: BUILTIN_PROMPTS.buildClassicSummarySystemPrompt({
@@ -5437,6 +5560,9 @@ const app = createApp({
             const ordered = [...group].sort((a, b) => Number(a.turn) - Number(b.turn));
             const startTurn = Number(ordered[0]?.turn) || 1;
             const endTurn = Number(ordered[ordered.length - 1]?.turn) || startTurn;
+            const ordinary = ordered.filter(memory=>!memory.worldDiscussion);
+            const localNotes = [...new Set(ordered.filter(memory=>memory.worldDiscussion).map(memory=>memory.summary))];
+            if (!ordinary.length) return localNotes.join('\n');
             const requestMessages = [{
                 role: 'system',
                 content: BUILTIN_PROMPTS.buildClassicSecondarySummaryPrompt({
@@ -5447,9 +5573,10 @@ const app = createApp({
                 })
             }, {
                 role: 'user',
-                content: ordered.map(memory => `【第 ${memory.turn} 轮】\n${memory.summary}`).join('\n\n')
+                content: ordinary.map(memory => `【第 ${memory.turn} 轮】\n${memory.summary}`).join('\n\n')
             }];
-            return requestClassicMemoryCompletion(requestMessages, signal);
+            const summary = await requestClassicMemoryCompletion(requestMessages, signal);
+            return [summary,...localNotes].join('\n');
         };
 
         const getSecondaryClassicSourceMemories = (memory) => prepareClassicMemoriesForRuntime(
@@ -5661,6 +5788,7 @@ const app = createApp({
                     summaryModel: String(memorySettings.classicModel || '').trim(),
                     sourceUserIds: job.sourceUserIds,
                     sourceAssistantIds: job.sourceAssistantIds,
+                    ...(job.worldDiscussion ? {worldDiscussion:true,worldRecallSources:job.worldRecallSources} : {}),
                     sourceUserText: job.sourceUserText,
                     sourceAssistantText: job.sourceAssistantText
                 });
@@ -5700,6 +5828,7 @@ const app = createApp({
                     summaryModel: String(memorySettings.classicModel || '').trim(),
                     sourceUserIds: job.sourceUserIds,
                     sourceAssistantIds: job.sourceAssistantIds,
+                    ...(job.worldDiscussion ? {worldDiscussion:true,worldRecallSources:job.worldRecallSources} : {}),
                     sourceUserText: job.sourceUserText,
                     sourceAssistantText: job.sourceAssistantText
                 }));
@@ -5752,7 +5881,7 @@ const app = createApp({
             const apiUrl = settings.apiUrl;
             const messagesById = new Map(chatHistory.value.filter(message => message.id).map(message => [message.id, message]));
             const turnsByNumber = new Map(snapshot.turns.map(turn => [turn.turn, turn]));
-            return sources.map(memory => {
+            return sources.filter(memory => !memory.worldDiscussion).map(memory => {
                 const inputs = (memory.sourceUserIds || []).map(id => messagesById.get(id))
                     .filter(message => message?.role === 'user').map(message => String(message.content || ''));
                 const turn = turnsByNumber.get(Number(memory.turn));
@@ -5805,11 +5934,11 @@ const app = createApp({
             }
         };
 
-        const selectEnhancedMemories = async signal => {
-            const sources = getSummarySources(classicMemories.value).filter(memory => hasCurrentSummaryEmbedding(memory));
+        const selectEnhancedMemories = async (signal, reuseQuery, proactive) => {
+            const sources = getSummarySources(classicMemories.value).filter(memory => !memory.worldDiscussion && hasCurrentSummaryEmbedding(memory));
             if (!sources.length) return [];
             const latestUser = [...chatHistory.value].reverse().find(message => message.role === 'user');
-            const query = String(latestUser?.content || '').trim();
+            const query = String((proactive && latestUser?.worldDiscussion ? localWorldDiscussionText(latestUser) : latestUser?.content) || '').trim();
             if (!query) return [];
             const epoch = _classicExtractionEpoch;
             const scopeId = getCurrentStoryBranchScopeId();
@@ -5817,8 +5946,11 @@ const app = createApp({
                 && scopeId === getCurrentStoryBranchScopeId() && memorySettings.enabled
                 && memorySettings.mode === MEMORY_MODE_ENHANCED;
             try {
+                const model = getMemoryEmbeddingModel(), apiUrl = settings.apiUrl;
                 const [queryVector] = await requestMemoryEmbeddings([query], signal);
                 if (!isCurrent()) return [];
+                if (model === getMemoryEmbeddingModel() && apiUrl === settings.apiUrl)
+                    reuseQuery?.({vector:queryVector, model, apiUrl});
                 const selected = [];
                 for (let index = 0; index < sources.length; index++) {
                     const memory = sources[index];
@@ -5877,7 +6009,7 @@ const app = createApp({
             const terms = extractKeywordToolTerms(query);
             if (terms.length === 0) return [];
             const lowerTerms = terms.map(term => term.toLowerCase());
-            const messages = getPostprocessedChatMessages(chatHistory.value, { includeSystem: false });
+            const messages = getPostprocessedChatMessages(chatHistory.value.map(localMessage), { includeSystem: false });
             const snapshot = buildConversationTurnSnapshot(messages, { alreadyPostprocessed: true });
             const turnByMessageIndex = new Map();
             snapshot.turns.forEach(turnInfo => {
@@ -8590,8 +8722,32 @@ const app = createApp({
 
         // 点正文里的记忆引用，查看 AI 当时依据的总结记忆；按编号在当前分支的记忆（含已合并的原始总结）里查找。
         const memoryCitationNos = ref([]);
+        const worldCitationItems = ref([]);
+        let citationRequest = 0;
+        const closeMemoryCitation = () => { citationRequest++; memoryCitationNos.value=[]; worldCitationItems.value=[]; };
+        watch([() => currentCharacter.value?.uuid,activeStoryBranchId,currentView], closeMemoryCitation);
+        const hasWorldCitation = msg => activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && msg?.role === 'assistant'
+            && msg?.worldRecallSources?.some(ref => ref?.owner === currentCharacter.value?.uuid);
+        const loadWorldCitations = async entries => {
+            if (!entries.length || activeStoryBranchId.value !== STORY_BRANCH_MAIN_ID) return;
+            const request = citationRequest, owner = currentCharacter.value?.uuid;
+            worldCitationItems.value = [{no:'world-loading', turnLabel:'平行世界', summary:'正在核对原文…'}];
+            const items = [], seen = new Set();
+            for (const {ref,label} of entries) {
+                if (request !== citationRequest) return;
+                if (!ref || ref.owner !== owner || seen.has(JSON.stringify(ref))) continue;
+                seen.add(JSON.stringify(ref));
+                try {
+                    const live = await (await loadWorldRecall()).resolve(ref,owner);
+                    items.push({no:'world-'+items.length, turnLabel:label+' · '+live.name,
+                        summary:live.texts.map((text,i)=>live.labels[i]+'：'+text).join('\n\n')});
+                } catch {
+                    items.push({no:'world-'+items.length, turnLabel:'平行世界来源', summary:'来源已变动、已停用或暂不可核验。'});
+                }
+            }
+            if (request === citationRequest) worldCitationItems.value = items;
+        };
         const memoryCitationItems = computed(() => {
-            if (!memoryCitationNos.value.length) return [];
             const byNo = new Map(flattenClassicMemories(classicMemories.value).map(memory => [memory.no, memory]));
             return memoryCitationNos.value.map(no => {
                 const memory = byNo.get(no);
@@ -8601,17 +8757,31 @@ const app = createApp({
                     turnLabel: `第 ${memoryCitationLabels.value.get(no)} 轮`,
                     summary: memory.summary
                 };
-            });
+            }).concat(worldCitationItems.value);
         });
-        const showMemoryCitation = (nos) => {
+        const showMemoryCitation = (nos, refs = []) => {
+            closeMemoryCitation();
             const numbers = [...new Set(String(nos || '').split(',').map(Number).filter(no => Number.isInteger(no) && no > 0))];
-            if (numbers.length) memoryCitationNos.value = numbers;
+            memoryCitationNos.value = numbers;
+            if (activeStoryBranchId.value !== STORY_BRANCH_MAIN_ID) return;
+            const entries = refs.map(ref=>({ref,label:'本轮参考'}));
+            if (numbers.length) {
+                for (const memory of flattenClassicMemories(classicMemories.value)) {
+                    if (!numbers.includes(memory.no)) continue;
+                    for (const leaf of [memory,...(memory.sourceMemories || [])]) {
+                        for (const ref of leaf.worldRecallSources || []) entries.push({ref,label:'总结关联原文'});
+                    }
+                }
+            }
+            return loadWorldCitations(entries);
         };
         const messageMemoryCitationNos = (msg) => {
             if (msg?.role !== 'assistant') return '';
             const text = parseCot(msg.content || '').main;
             return [...new Set([...text.matchAll(/\[M(\d{1,6})\]/g)].map(match => Number(match[1])))].filter(no => no > 0).join(',');
         };
+        const openMessageCitations = msg => showMemoryCitation(messageMemoryCitationNos(msg),
+            hasWorldCitation(msg) ? msg.worldRecallSources : []);
         const openMemoryCitation = (event) => {
             if (settings.showMemoryCitations) showMemoryCitation(event.target.closest?.('.memory-cite, .memory-cite-text')?.dataset.memoryNos);
         };
@@ -8766,7 +8936,7 @@ const app = createApp({
                 set: (val) => { settings.uiTemplateAnalysisDepth = Math.max(4, Math.min(10, Number(val) || 4)); }
             }),
             displayedClassicMemories,
-            memoryStats, memoryCitationNos, memoryCitationItems, openMemoryCitation, messageMemoryCitationNos, showMemoryCitation,
+            memoryStats, memoryCitationNos, memoryCitationItems, openMessageCitations, hasWorldCitation, closeMemoryCitation, worldRecallAvailable, openMemoryCitation, messageMemoryCitationNos, showMemoryCitation,
             clearAllMemories: () => {
                 confirmAction('确定要清空所有总结记忆及其向量吗？两个模式共享这些记忆，此操作无法撤销。', async () => {
                     abortClassicBatchExtraction();
