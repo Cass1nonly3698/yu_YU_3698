@@ -89,7 +89,7 @@ async function run() {
             activeToolContinuationMessageId: ref(null), activeToolContinuationToolCallId: ref(null),
             activeToolContinuationHasResponse: ref(false), activeToolHandoffPending: ref(false),
             abortController: ref(null), currentWaitTime: ref(''), waitTimer: null,
-            currentCharacter: ref({ uuid: 'char', name: '角色' }), chatHistory: ref(h),
+            activeStoryBranchId: ref('main'), currentCharacter: ref({ uuid: 'char', name: '角色' }), chatHistory: ref(h),
             worldInfo: ref([]), worldInfoSettings: {}, presets: ref([]), classicMemories: ref([]),
             recentGenerationTimes: ref([]), lastContextMessages: ref([]), lastTriggeredWorldInfos: ref([]),
             activeToolMessages: [], ACTIVE_TOOL_MAX_AUTO_CONTINUE: 3, MEMORY_MODE_ENHANCED: 'enhanced',
@@ -123,7 +123,7 @@ async function run() {
         };
         vm.createContext(r);
         const app = source('app');
-        const fn = app.slice(app.indexOf('        const generateResponse = async'), app.indexOf('        // Manual-confirmation pilot.'));
+        const fn = app.slice(app.indexOf('        const loadWorldRecall = '), app.indexOf('        // Manual-confirmation pilot.'));
         vm.runInContext(fn + '\nglobalThis.generate = generateResponse;', r);
         return { r, saved, requests, touches, h };
     }
