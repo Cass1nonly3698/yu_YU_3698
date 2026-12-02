@@ -9,10 +9,11 @@
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILE_BYTES = 180 * 1024 * 1024;
     const PENDING = 'rp_hub_full_backup_pending_v1', LOCK = 'rp-hub-local-data-v1';
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
+    const NOVEL_LIBRARY = 'rp_hub_novel_library';
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
@@ -105,6 +106,10 @@
             else if (key.startsWith('rp_hub_mailbox_v2_')) out.letters += value.length;
             else if (key === 'rp_hub_presets') out.presets = value.length;
             else if (key === 'rp_hub_global_worldinfo') out.worldinfo += value.length;
+            else if (key === NOVEL_LIBRARY) {
+                out.novelBooks = value.books.length;
+                out.novelChapters = value.books.reduce((sum, book) => sum + book.chapters.length, 0);
+            }
         }
         return out;
     }
@@ -131,6 +136,15 @@
         const arrayNames = new Set(['presets', 'regex', 'global_regex', 'worldinfo', 'global_worldinfo', 'global_ui_templates', 'active_tools', 'user_profiles', 'token_usage_history']);
         for (const [key, value] of records) {
             const name = key.slice(7);
+            if (key === NOVEL_LIBRARY) {
+                // Inspect the generator's saved shape without projecting or rebuilding its data.
+                if (!object(value) || value.version !== 1 || !Array.isArray(value.books) ||
+                    value.books.some(book => !object(book) || typeof book.id !== 'string' || !book.id ||
+                        !object(book.novel) || !Array.isArray(book.characters) || !Array.isArray(book.chapters) ||
+                        book.chapters.some(chapter => !object(chapter))) ||
+                    new Set(value.books.map(book => book.id)).size !== value.books.length)
+                    fail('FORMAT', '独立小说库结构或版本无法识别，已停止处理');
+            }
             if (arrayNames.has(name) && !Array.isArray(value)) fail('FORMAT', '条目集合格式无效');
             if (['settings', 'user', 'memory_settings', 'chat_preferences_v2', 'worldinfo_settings', 'proactive_v1'].includes(name) && !object(value)) fail('FORMAT', '设置记录格式无效');
             if (GLOBAL.has(name)) continue;
@@ -201,10 +215,14 @@
         }
         async function capture() {
             const primary = await read(MAIN), legacy = await read(LEGACY), merged = new Map();
-            for (const record of [...legacy, ...primary]) {
-                const key = logical(record.key);
-                if (!allowed(key)) fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
-                merged.set(key, { key, value: record.value });
+            for (const rows of [legacy, primary]) {
+                for (const record of rows) {
+                    const key = typeof record.key === 'string' ? logical(record.key) : record.key;
+                    // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
+                    if (!allowed(key) || (key === NOVEL_LIBRARY && (rows !== primary || record.key !== key)))
+                        fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
+                    merged.set(key, { key, value: record.value });
+                }
             }
             const local = LOCAL.flatMap(key => { const value = env.localStorage.getItem(key); return value === null ? [] : [{ key, value }]; });
             return validate({ schema: 1, records: [...merged.values()].sort((a, b) => a.key.localeCompare(b.key)), local });
@@ -247,7 +265,7 @@
             return exclusive(async () => {
                 if (env.localStorage.getItem(PENDING)) fail('PENDING', '请先处理上次未完成的恢复');
                 const data = await capture();
-                const archive = { formatVersion: 1, snapshotId: env.crypto.randomUUID(), createdAt: Date.now(), sourceVersion: '2e42cec', data, digest: await fingerprint(data) };
+                const archive = { formatVersion: 1, snapshotId: env.crypto.randomUUID(), createdAt: Date.now(), sourceVersion: 'vault-novel-library-1', data, digest: await fingerprint(data) };
                 return { text: await seal(archive, password, 'backup'), counts: counts(data), snapshotId: archive.snapshotId };
             });
         }
@@ -324,7 +342,7 @@
                 tx.oncomplete = () => resolve(req.result); tx.onerror = tx.onabort = () => reject(new BackupError('JOURNAL', '加密回退记录未能安全保存或读取'));
             }); } finally { db.close(); }
         }
-        async function writeMain(entries) {
+        async function writeMain(entries, job) {
             let db;
             if (await exists(MAIN)) db = await openDB(MAIN);
             else db = await new Promise((resolve, reject) => {
@@ -333,8 +351,23 @@
             });
             try { await new Promise((resolve, reject) => {
                 const tx = db.transaction('store', 'readwrite', { durability: 'strict' }), store = tx.objectStore('store');
-                try { for (const r of entries) r.absent ? store.delete(r.key) : store.put(r.value, r.key); }
-                catch (_) { tx.abort(); reject(new BackupError('WRITE', '资料事务未提交，可能空间不足')); }
+                const write = () => {
+                    try { for (const r of entries) r.absent ? store.delete(r.key) : store.put(r.value, r.key); }
+                    catch (_) { tx.abort(); reject(new BackupError('WRITE', '资料事务未提交，可能空间不足')); }
+                };
+                if (entries.some(r => r.key === NOVEL_LIBRARY)) {
+                    // The standalone editor can save without the app lock. Compare and write in one transaction.
+                    const read = store.openCursor(NOVEL_LIBRARY);
+                    read.onsuccess = () => {
+                        const cursor = read.result;
+                        const matches = snapshot => {
+                            const record = snapshot.records.find(r => r.key === NOVEL_LIBRARY);
+                            return record ? !!cursor && same(cursor.value, record.value) : !cursor;
+                        };
+                        if (matches(job.before) || matches(job.after)) write();
+                        else { tx.abort(); reject(new BackupError('CHANGED', '小说库在恢复期间发生变化，已保留现场')); }
+                    };
+                } else write();
                 tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(new BackupError('WRITE', '资料写入失败或存储空间不足'));
             }); } finally { db.close(); }
         }
@@ -358,7 +391,7 @@
         }
         async function rollback(job) {
             await compatible(job);
-            await writeMain(job.undo);
+            await writeMain(job.undo, job);
             for (const r of job.undoLocal) r.absent ? env.localStorage.removeItem(r.key) : env.localStorage.setItem(r.key, r.value);
             if (await fingerprint(await capture()) !== job.beforeDigest) fail('VERIFY', '回退核对未通过，请保留恢复记录');
             await finish(job);
@@ -367,7 +400,7 @@
         async function apply(job) {
             await compatible(job);
             await point('before-main');
-            await writeMain(job.writes);
+            await writeMain(job.writes, job);
             await point('after-main');
             for (const r of job.writesLocal) env.localStorage.setItem(r.key, r.value);
             await point('after-local');
