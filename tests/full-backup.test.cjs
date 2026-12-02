@@ -329,3 +329,140 @@ test('world recall preference and pointers on chat and compressed children survi
     await empty.api.restore(oldPlan,PASSWORD,{planDigest:oldPlan.planDigest});
     assert.equal(get(await empty.api.capture(),'memory_settings').worldRecall,undefined);
 });
+
+const novelKey = 'rp_hub_novel_library';
+const novelLibrary = require('./fixtures/full-backup-novel.cjs');
+const novelRecords = value => ({ records: [{ key: novelKey, value }], local: [] });
+const novelValue = snapshot => snapshot.records.find(record => record.key === novelKey)?.value;
+
+async function novelArchive(value = novelLibrary()) {
+    const env = environment();
+    await seed(env, novelRecords(value));
+    const file = await env.api.backup(PASSWORD);
+    const archive = await env.api.decrypt(file.text, PASSWORD);
+    return { file, archive };
+}
+
+test('novel snapshot keeps all saved fields, encrypted with the existing format and validated on read', async () => {
+    const bookcase = novelLibrary();
+    const { file, archive } = await novelArchive(bookcase);
+    assert.deepEqual(novelValue(archive.data), bookcase);
+    for (const secret of ['合成草稿', '合成灯塔', 'SYNTHETIC-NOVEL-ONLY', novelKey])
+        assert.ok(!file.text.includes(secret));
+    assert.equal(file.counts.novelBooks, 2);
+    assert.equal(file.counts.novelChapters, 2);
+    const target = environment();
+    await assert.rejects(target.api.decrypt(file.text, PASSWORD + 'x'), code('DECRYPT'));
+    const clean = await target.api.capture();
+    const plan = await target.api.preflight(archive);
+    assert.deepEqual(await target.api.capture(), clean);
+    assert.deepEqual(plan.changes, [{ key: novelKey, type: 'records', conflict: false }]);
+    assert.equal((await target.api.restore(plan, PASSWORD, { planDigest: plan.planDigest })).status, 'verified');
+    assert.deepEqual(novelValue(await target.api.capture()), bookcase);
+    assert.deepEqual((await target.api.preflight(archive)).changes, []);
+    const empty = { ...bookcase, currentBookId: '', books: [] };
+    assert.deepEqual(novelValue((await novelArchive(empty)).archive.data), empty);
+});
+
+test('only known novel records in their native store pass all vault checks', async () => {
+    for (const [db, key] of [
+        ['RPHubDB', 'rp_hub_novel_library_extra'], ['SillyTavernDB', 'silly_tavern_misc'],
+        ['RPHubDB', 'silly_tavern_novel_library'], ['SillyTavernDB', novelKey]
+    ]) {
+        const env = environment();
+        await seed(env, { records: [{ key, value: novelLibrary() }], local: [] }, db);
+        await assert.rejects(env.api.backup(PASSWORD), code('UNKNOWN_KEY'));
+        await assert.rejects(env.api.preflight((await novelArchive()).archive), code('UNKNOWN_KEY'));
+    }
+    const bookcase = novelLibrary();
+    for (const value of [null, { ...bookcase, version: 2 }, { ...bookcase, books: 'damaged' }]) {
+        const env = environment();
+        await seed(env, novelRecords(value));
+        await assert.rejects(env.api.backup(PASSWORD), code('FORMAT'));
+    }
+    assert.throws(() => backup.validate({ schema: 1, records: [
+        { key: 'rp_hub_novel_extension', value: bookcase }
+    ], local: [] }), code('FORMAT'));
+});
+
+test('both directions against release 9e793d8; an older backup preserves the target library', async () => {
+    const Module = require('node:module');
+    const { execFileSync } = require('node:child_process');
+    const legacy = new Module('baseline-vault');
+    legacy._compile(execFileSync('git', ['show', '9e793d8:assets/js/full-backup.js'],
+        { cwd: __dirname, encoding: 'utf8' }), 'baseline-vault.cjs');
+    const env = environment(), old = legacy.exports.create(env.options);
+    await seed(env);
+    const oldFile = await old.backup(PASSWORD);
+    assert.deepEqual((await old.decrypt((await env.api.backup(PASSWORD)).text, PASSWORD)).data,
+        (await env.api.decrypt(oldFile.text, PASSWORD)).data);
+    const target = environment(), books = novelLibrary();
+    await seed(target, novelRecords(books));
+    const plan = await target.api.preflight(await target.api.decrypt(oldFile.text, PASSWORD));
+    assert.ok(!plan.changes.some(r => r.key === novelKey));
+    await target.api.restore(plan, PASSWORD, { planDigest: plan.planDigest });
+    assert.deepEqual(novelValue(await target.api.capture()), books);
+    await assert.rejects(old.decrypt((await target.api.backup(PASSWORD)).text, PASSWORD), code('FORMAT'));
+});
+
+test('novel conflict needs consent; recovery can resume or undo the actual whole-library write', async () => {
+    const { archive } = await novelArchive();
+    for (const initial of [undefined, { ...novelLibrary(), books: [], currentBookId: '', extra: 'original' }]) {
+        for (const action of ['resume', 'rollback']) {
+            const target = environment();
+            if (initial) await seed(target, novelRecords(initial));
+            const before = await target.api.capture(), plan = await target.api.preflight(archive);
+            if (initial) {
+                await assert.rejects(target.api.restore(plan, PASSWORD, { planDigest: plan.planDigest }), code('CONFIRM'));
+                assert.deepEqual(await target.api.capture(), before);
+            }
+            target.state.failpoint = name => {
+                if (name === 'after-main') throw Object.assign(new Error('test stop'), { code: 'SIMULATED_CRASH' });
+            };
+            await assert.rejects(target.api.restore(plan, PASSWORD,
+                { planDigest: plan.planDigest, replaceConflicts: true }), code('SIMULATED_CRASH'));
+            assert.deepEqual(novelValue(await target.api.capture()), novelLibrary());
+            const reopened = backup.create(target.options);
+            assert.ok(reopened.pending());
+            await assert.rejects(reopened.recover(PASSWORD + 'x', action), code('DECRYPT'));
+            target.state.failpoint = null;
+            await reopened.recover(PASSWORD, action);
+            assert.deepEqual(await reopened.capture(), action === 'resume' ? archive.data : before);
+            assert.equal(reopened.pending(), null);
+        }
+    }
+});
+
+test('an edit committed between compatibility check and write is never overwritten', async () => {
+    const target = environment(), original = novelLibrary(), { archive } = await novelArchive();
+    original.currentBookId = original.books[0].id;
+    await seed(target, novelRecords(original));
+    const plan = await target.api.preflight(archive);
+    const edit = { ...original, extraMetadata: { draft: '另一个窗口刚刚保存的正文' } };
+    target.state.failpoint = async stage => {
+        if (stage === 'before-main') await write(target, novelKey, edit);
+    };
+    await assert.rejects(target.api.restore(plan, PASSWORD, { planDigest: plan.planDigest, replaceConflicts: true }),
+        code('RECOVERY_REQUIRED'));
+    assert.deepEqual(novelValue(await target.api.capture()), edit);
+    assert.ok(target.api.pending());
+    await assert.rejects(target.api.recover(PASSWORD, 'rollback'), code('CHANGED'));
+});
+
+test('complete home and novel library share one export, self-preflight and full restore', async () => {
+    const home = fixture(), books = novelLibrary();
+    home.records.push({ key: novelKey, value: books });
+    const source = environment(), dest = environment();
+    await seed(source, home);
+    const before = await source.api.capture();
+    const file = await source.api.backup(PASSWORD);
+    const archive = await source.api.decrypt(file.text, PASSWORD);
+    const onPhone = await source.api.preflight(archive);
+    assert.deepEqual(onPhone.changes, []);
+    assert.deepEqual(await source.api.capture(), before);
+    assert.equal(onPhone.counts.vectors, 4);
+    assert.equal(onPhone.counts.novelBooks, 2);
+    const plan = await dest.api.preflight(archive);
+    await dest.api.restore(plan, PASSWORD, { planDigest: plan.planDigest });
+    assert.deepEqual(await dest.api.capture(), before);
+});
