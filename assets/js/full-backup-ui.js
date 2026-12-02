@@ -5,12 +5,12 @@
     try { api = RPHubFullBackup.create(); api.pending(); }
     catch (_) { $('status').hidden = false; $('status').textContent = '浏览器存储不可用，请检查存储权限后重开。未读取或写入新家资料。'; document.querySelectorAll('button,input').forEach(b => { b.disabled = true; }); return; }
     let busy = false, plan = null;
-    const labels = { characters: '角色', branches: '分支', messages: '聊天原文', summaries: '总结及来源', compressed: '二次压缩', vectors: '向量', worldinfo: '世界书', presets: '预设', letters: '小纸条', records: '资料记录' };
+    const labels = { characters: '角色', branches: '分支', messages: '聊天原文', summaries: '总结及来源', compressed: '二次压缩', vectors: '向量', worldinfo: '世界书', presets: '预设', letters: '小纸条', records: '资料记录', novelBooks: '独立小说', novelChapters: '小说章节' };
     const globalLabels = { characters: '角色卡与附属设定', settings: '模型、凭证与显示设置', presets: '自定义预设与开关', regex: '正则', global_regex: '全局正则',
         worldinfo: '世界书', global_worldinfo: '全局世界书', worldinfo_settings: '世界书设置', global_ui_templates: '全局 UI 模板', active_tools: '工具设置',
         user: '当前用户人设', user_profiles: '用户人设档案', active_profile_id: '当前人设选择', last_active_char: '当前角色选择', memory_settings: '记忆模式与模型设置',
         chat_preferences_v2: '模型槽位与温度', token_usage_history: '历史用量', proactive_v1: '小纸条互动及计次', 'rphub-appearance': '界面主题',
-        rp_hub_visual_cottage_v1: '所在空间与昼夜模式', rp_hub_proactive_config_v1: '小纸条设置' };
+        rp_hub_visual_cottage_v1: '所在空间与昼夜模式', rp_hub_proactive_config_v1: '小纸条设置', novel_library: '独立小说库（全部书籍及生成设置）' };
     function describe(key, archive) {
         if (globalLabels[key]) return globalLabels[key];
         const name = key.slice(7); if (globalLabels[name]) return globalLabels[name];
@@ -51,7 +51,8 @@
         a.href = url; a.download = 'RP-Hub-complete-' + new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) + '.rphub'; document.body.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         $('export-password').value = $('export-confirm').value = '';
-        status(`加密文件已生成：${result.counts.characters} 个角色，${result.counts.messages} 条原文，${result.counts.summaries} 条总结及来源，${result.counts.vectors} 份向量。\n请确认文件已存入“文件”或安全位置；浏览器不能保证下载已由系统保存。密码无法找回。`);
+        const novels = result.counts.novelBooks === undefined ? '' : `已包含 ${result.counts.novelBooks} 本独立小说，共 ${result.counts.novelChapters} 章。\n`;
+        status(`加密文件已生成：${result.counts.characters} 个角色，${result.counts.messages} 条原文，${result.counts.summaries} 条总结及来源，${result.counts.vectors} 份向量。\n${novels}请确认文件已存入“文件”或安全位置；浏览器不能保证下载已由系统保存。密码无法找回。`);
     }));
     $('backup-file').addEventListener('change', reset);
     $('restore-password').addEventListener('input', reset);
