@@ -7,8 +7,8 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
     <title>完整备份与恢复 · RP-Hub</title>
     <link rel="stylesheet" href="assets/css/full-backup.css">
-    <script src="assets/js/full-backup.js?v=real-time-settings-1" defer></script>
-    <script src="assets/js/full-backup-ui.js?v=real-time-settings-1" defer></script>
+    <script src="assets/js/full-backup.js?v=novel-library-1" defer></script>
+    <script src="assets/js/full-backup-ui.js?v=novel-library-1" defer></script>
     <script src="assets/js/residence-tool-return.js" defer></script>
 </head>
 <body>
@@ -27,7 +27,7 @@
             <div class="tabs" role="tablist" aria-label="备份操作"><button id="export-tab" role="tab" aria-selected="true">导出完整备份</button><button id="restore-tab" role="tab" aria-selected="false">恢复备份</button></div>
             <section id="export-panel" class="card" role="tabpanel" aria-labelledby="export-tab">
                 <p class="eyebrow">01 · 留一份安心</p><h2>保存这个小家</h2>
-                <p>保留角色 UUID、所有分支、总结及原始向量、世界书、预设、设置和海神小纸条。</p>
+                <p>保留角色 UUID、所有分支、总结及原始向量、世界书、预设、设置、海神小纸条和已保存的独立小说库。</p>
                 <label>加密密码<input id="export-password" type="password" autocomplete="new-password" minlength="10" placeholder="至少 10 个字符"></label>
                 <label>再次输入密码<input id="export-confirm" type="password" autocomplete="new-password" minlength="10" placeholder="请再输入一次"></label>
                 <button id="export-button" class="wide">生成完整备份文件 <span aria-hidden="true">↓</span></button>
@@ -36,6 +36,7 @@
             <section id="restore-panel" class="card" role="tabpanel" aria-labelledby="restore-tab" hidden>
                 <p class="eyebrow">02 · 把经历接回来</p><h2>恢复到这个小家</h2>
                 <p>先解密、预检，再由你确认。备份外的目标资料保留；备份内的同名资料若有变化，会明确列为冲突。</p>
+                <p>小说库按整库恢复。请先保存并关闭其他窗口中的小说编辑页。</p>
                 <label class="file-label">完整备份文件<input id="backup-file" type="file" accept=".rphub,.json,application/json,application/octet-stream"></label>
                 <label>备份密码<input id="restore-password" type="password" autocomplete="off" minlength="10"></label>
                 <button id="preflight" class="wide secondary">解密并预检</button>
