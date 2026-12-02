@@ -12,7 +12,7 @@ async function run() {
     async function test(name, fn) { await fn(); results.push(name); }
     const sandbox = { window: { RPHubBuiltinContent: { prompts: {} }, RPHubUtils: {} }, Vue: { markRaw: x => x, toRaw: x => x }, indexedDB, console, structuredClone, setTimeout, clearTimeout };
     vm.createContext(sandbox);
-    for (const name of ['proactive-messages', 'data-services']) vm.runInContext(source(name), sandbox);
+    for (const name of ['proactive-messages', 'mailbox', 'data-services']) vm.runInContext(source(name), sandbox);
     const P = sandbox.window.RPHubProactive;
     const C = sandbox.window.RPHubContextUtils;
     const db = await new Promise((resolve, reject) => {
@@ -80,7 +80,7 @@ async function run() {
     function generationHarness(extra = {}) {
         const saved = []; const requests = []; const touches = [];
         const h = JSON.parse(JSON.stringify(history.slice(0, 2)));
-        const r = { console, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
+        const r = { console, performance, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
             settings: { model: 'test', stream: false }, user: { name: '用户' },
             memorySettings: { enabled: false, summaryKeepFloors: 10 },
             isGenerating: ref(false), isReceiving: ref(false), isThinking: ref(false),
@@ -207,7 +207,7 @@ async function run() {
         await new Promise((resolve, reject) => { const tx = db.transaction('store', 'readwrite'); tx.objectStore('store').delete('rp_hub_proactive_v1'); tx.oncomplete = resolve; tx.onerror = reject; });
         await P.touch(db, 'controller', Date.now() - 7200001);
         let modelCalls = 0;
-        const r = { RPHubProactive: P, reactive: x => x, ref,
+        const r = { RPHubProactive: P, RPHubMailbox: sandbox.window.RPHubMailbox, generateUUID: () => 'controller-message', reactive: x => x, ref,
             computed: fn => ({ get value() { return fn(); } }), watch: noop,
             currentCharacter: ref({ uuid: 'controller' }), currentView: ref('chat'),
             chatHistory: ref(h), activeStoryBranchId: ref('main'), STORY_BRANCH_MAIN_ID: 'main',

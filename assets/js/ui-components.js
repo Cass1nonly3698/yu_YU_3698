@@ -1353,7 +1353,14 @@
                                     <b>{{ item.turnLabel || '未知轮次' }}</b>
                                 </header>
                                 <p v-if="item.missing" class="is-missing">这条记忆已不存在，可能已被删除、清空或重新整理。</p>
-                                <p v-else>{{ item.summary }}</p>
+                                <template v-else>
+                                    <small v-if="item.portion">{{ item.portion }}</small>
+                                    <p>{{ item.summary }}</p>
+                                    <details v-if="item.original" class="recall-original">
+                                        <summary>查看来源原文及前后文</summary>
+                                        <p>{{ item.original }}</p>
+                                    </details>
+                                </template>
                             </article>
                         </div>
                     </div>

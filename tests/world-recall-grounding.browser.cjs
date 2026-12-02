@@ -55,7 +55,7 @@ async function run(model, withSummary, promptOnly=false) {
         if (refs) {
             await page.getByRole('button',{name:'记忆依据',exact:true}).last().click();
             await page.getByText('本轮参考 · 雾港',{exact:true}).first().waitFor();
-            dialogHasAnswer=await page.getByText(detail,{exact:false}).last().isVisible();
+            dialogHasAnswer=await page.locator('.memory-cite-card > p').filter({hasText:detail}).first().isVisible();
         }
         const role=tool?'tool':'user';
         const validRole=model.includes('gemini') ? Boolean(input?.text.includes(query) && messages.some(m=>m.tool_calls?.some(c=>c.id===tool.tool_call_id&&c.function.name==='read_user_input'))) : Boolean(user);
