@@ -82,7 +82,7 @@ async function run() {
     function generationHarness(extra = {}) {
         const saved = []; const requests = []; const touches = [];
         const h = JSON.parse(JSON.stringify(history.slice(0, 2)));
-        const r = { console, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
+        const r = { console, performance, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
             settings: { model: 'test', stream: false }, user: { name: '用户' },
             memorySettings: { enabled: false, summaryKeepFloors: 10 },
             isGenerating: ref(false), isReceiving: ref(false), isThinking: ref(false),

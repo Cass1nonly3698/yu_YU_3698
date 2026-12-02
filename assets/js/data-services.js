@@ -173,6 +173,46 @@
         return value;
     };
 
+    // Only explicit capacity edits may replace a saved model limit. A regular
+    // settings save in another tab takes this field from the committed record.
+    const changeSettings = update => new Promise((resolve,reject) => {
+        const blocked = () => writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
+        if(!mainDb || blocked()) throw Error('资料暂时不可写。');
+        const key=storageKey('settings');
+        const tx=mainDb.transaction('store','readwrite'),store=tx.objectStore('store');
+        const request=store.get(key);
+        let failure,next;
+        request.onsuccess=()=>{
+            try{
+                if(blocked())throw Error('资料暂时不可写。');
+                next=update(request.result);
+                store.put(next,key);
+            }catch(error){failure=error;tx.abort();}
+        };
+        tx.oncomplete=()=>resolve(next);
+        tx.onabort=()=>reject(failure || tx.error || Error('设置未能保存。'));
+    });
+    const updateRecallChannelLimits = changeSettings;
+    const saveGeneralSettings = async (settings,preserveChannel,sameRoute) => {
+        if(writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1'))return null;
+        if(!mainDb)await initDB();
+        const save=()=>changeSettings(previous=>{
+            const snapshot=cloneForStorage(settings);
+            if(previous){
+                preserveChannel(previous,snapshot);
+                const latest=Array.isArray(previous.recallChannelLimits)?previous.recallChannelLimits:[];
+                snapshot.recallChannelLimits=latest.filter(profile=>profile && sameRoute(profile.provider,previous,snapshot));
+            }
+            return snapshot;
+        });
+        try{return await save();}
+        catch(error){
+            if(!isDatabaseClosingError(error))throw error;
+            await reopenMainDB();
+            return save();
+        }
+    };
+
     const updateBranchDirectory = (owner, update) => new Promise((resolve,reject) => {
         const blocked = () => writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
         if (!mainDb || blocked()) throw Error('资料暂时不可写，请稍后重试。');
@@ -240,6 +280,8 @@
         isDatabaseClosingError,
         readStorageKeys,
         setScopedStoredValue: (name, id, value, options = {}) => dbSet(scopedStorageKey(name, id), value, options),
+        updateRecallChannelLimits,
+        saveGeneralSettings,
         saveStoryBoundary,
         saveBranchDirectory,
         setWritesPaused: (paused) => { writesPaused = paused; },

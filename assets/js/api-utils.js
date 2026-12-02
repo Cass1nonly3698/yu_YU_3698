@@ -91,19 +91,29 @@
         else options.signal?.addEventListener('abort', abort, { once: true });
         touch();
         try {
+            if (controller.signal.aborted) throw new DOMException('Cancelled','AbortError');
+            const body = options.body===undefined ? undefined : JSON.stringify(options.body);
+            options.onDispatch?.();
             const response = await fetch(options.url, {
                 method: options.body === undefined ? 'GET' : 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
-                ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+                ...(body === undefined ? {} : { body }),
                 signal: controller.signal
             });
             touch();
             if (!response.ok) {
                 const text = await response.text();
-                options.onErrorResponse?.(text);
                 let payload;
                 try { payload = JSON.parse(text); } catch (_) { }
-                throw new Error(extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text));
+                const message = extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text);
+                const capacityRejected = options.onDispatch && [400,413,422].includes(response.status) && (
+                    ['context_length_exceeded','input_too_long','max_tokens_exceeded'].includes(payload?.error?.code)
+                    || /(?:maximum context length|context window exceeded|input (?:length|tokens?) exceeds|prompt is too long)/i.test(message));
+                const safeMessage='当前通道拒绝了过长的输入。';
+                options.onErrorResponse?.(capacityRejected ? safeMessage : text);
+                const error = new Error(capacityRejected ? safeMessage : message);
+                if (capacityRejected) error.contextLimitExceeded = true;
+                throw error;
             }
             return await read(response, touch);
         } catch (error) {
@@ -292,9 +302,9 @@
         try {
             options.onBeforeRequest?.();
             // Only explicitly opted-in calls get an attempt-specific message copy.
-            const mapped = options.mapRequestMessages?.(options.messages, attempt);
-            const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
+            const mapped = options.mapRequestMessages?.(options.messages, attempt, tools);
+            const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
             return await withApiResponse({ ...options, onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
             }, body: {
