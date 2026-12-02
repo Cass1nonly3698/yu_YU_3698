@@ -53,20 +53,17 @@ export function measureQuotes(records) {
 const overviewCue=/从头到尾|来龙去脉|整体|整篇|整个故事|讲了什么|回顾一下|大概讲|从头讲|大致经过|剧情是什么|完整.{0,6}(?:剧情|故事|经过)|(?:剧情|故事)(?:梗概|大意|回顾)|概括|大致讲|梳理|复盘/u;
 const endingCue=/结尾|结局|收尾|最后|后来约|约好以后/u;
 const MAX_STORY=8192, MAX_EXTRA=9000;
+// Select only vetted original spans up to the incremental cost guard. The channel
+// session fits these candidates against the fully assembled request for each dispatch.
+export function storyBudget(query,named=false) {
+    const overview=overviewCue.test(query);
+    return {total:MAX_EXTRA,tokens:named?MAX_STORY:overview?1200:initialBudget.tokens,fragments:named || overview?8:3};
+}
+// Compatibility for existing consumers without channel information.
 export function requestBudget(messages, query, tools=[], named=false, requested) {
-    const tokens=Number.isFinite(requested)?requested:(named?MAX_STORY:overviewCue.test(query)?1200:initialBudget.tokens);
-    // Local working envelope; reserve room for the answer, framing, clock and tool wrappers.
-    let remaining=32768-4096-256-estimateTokens(JSON.stringify(tools));
-    for (const m of messages) {
-        if (remaining<=0) break;
-        const content=Array.isArray(m.content)?m.content:[{text:m.content}];
-        remaining-=8+estimateTokens(m.name || '')+estimateTokens(JSON.stringify(m.tool_calls || []));
-        for (const part of content) {
-            if (part?.type==='image_url') remaining-=1536;
-            else if (typeof part?.text==='string') remaining-=estimateTokens(part.text);
-        }
-    }
-    return {tokens:Math.min(MAX_STORY,tokens),total:Math.max(0,Math.min(MAX_EXTRA,remaining)),fragments:named || overviewCue.test(query)?8:3};
+    const base=storyBudget(query,named);
+    const room=window.RPHubChannelCapacity.makeSession({}).room(messages,tools);
+    return {...base,total:room.total,tokens:Number.isFinite(requested)?Math.min(MAX_STORY,requested):base.tokens};
 }
 function limits(budget) {
     return {tokens:Math.max(0,Math.min(MAX_STORY,budget.tokens)),total:Math.max(0,Math.min(MAX_EXTRA,budget.total??MAX_EXTRA)),
@@ -160,7 +157,8 @@ function passage(lines,at,limit,text) {
     return {start:lines[left].start,end:lines[right].end};
 }
 function makePick(doc,start,end) {
-    const range={anchor:doc.slot,start,end};
+    const offset=doc.offset || 0;
+    const range={anchor:doc.slot,start:start+offset,end:end+offset};
     return {name:doc.source.label,type:doc.type,excerpt:doc.text.slice(start,end),ref:{...doc.ref,range}};
 }
 function plotOrder(a,b) {
@@ -172,8 +170,9 @@ function overlaps(a,b) {
     const aa=a.ref.anchors[ar.anchor],ba=b.ref.anchors[br.anchor];
     return a.ref.world===b.ref.world && aa.index===ba.index && ar.start<br.end && br.start<ar.end;
 }
-async function worldDocuments(owner,world,terms,named,collectAll,embedding,signal,after=-1) {
+async function worldDocuments(owner,world,terms,named,collectAll,embedding,signal,after=-1,assessment) {
     const {source,rows,cut}=await readWorldSource(owner,world.id,signal);
+    if (cut===null && assessment) assessment.status="source_invalid";
     if (cut===null || cut>=rows.length) return [];
     const entries=leaves(await readWorldMemory(owner,world.id,signal));
     const indexes=new Map(),disabled=new Set(),byIndex=new Map();
@@ -327,10 +326,17 @@ function wholeWorld(docs,terms,query,budget) {
     const withBrief=[...complete,...paired.values()].sort(plotOrder);
     return fits(withBrief,budget,true)?withBrief:complete;
 }
-export async function select({owner,query,embedding,signal,budget,namedIntent=false,localTexts=[],previousTopic=''}) {
+export async function select({owner,query,embedding,signal,budget,namedIntent=false,localTexts=[],previousTopic='',assessment}) {
     if ((!namedIntent && !intent(query)) || veto.test(query)) return [];
-    const worlds=(await catalogue(owner)).filter(w=>w.id!=='main' && w.boundary);
-    const mentioned=worlds.filter(w=>refersToName(query,w));
+    const registered=(await catalogue(owner)).filter(w=>w.id!=='main');
+    const identified=registered.filter(w=>refersToName(query,w));
+    if(assessment) {
+        assessment.worldId=identified.length===1?identified[0].id:null;
+        assessment.status=identified.length>1?'ambiguous':identified.length===1 && !identified[0].boundary?'source_invalid':'not_found';
+    }
+    if(identified.length>1)return [];
+    const worlds=registered.filter(w=>w.boundary);
+    const mentioned=identified.filter(w=>w.boundary);
     budget=limits(budget || (mentioned.length?{tokens:MAX_STORY,fragments:8}:initialBudget));
     if(!budget.fragments || !budget.tokens || budget.total<=estimateTokens(contextRule))return [];
     if (mentioned.length>1 || (namedIntent && !mentioned.length)) return [];
@@ -353,13 +359,16 @@ export async function select({owner,query,embedding,signal,budget,namedIntent=fa
     const groups=[];
     for (const world of mentioned.length?mentioned:worlds) {
         cancellation(signal);
-        const found=await worldDocuments(owner,world,terms,!!mentioned.length,mentioned.length===1,embedding,signal);
+        const found=await worldDocuments(owner,world,terms,!!mentioned.length,mentioned.length===1,embedding,signal,-1,mentioned.length ? assessment : null);
         const qualified=found.filter(x=>mentioned.length || (explicitWorld(query)
             ? x.strength>=2 || x.semantic>=0.82 : x.strength>=4));
         if (qualified.length) groups.push(qualified);
     }
     // Never mix competing storylines into one apparent event. Ask for a world if ambiguous.
-    if (groups.length!==1) return [];
+    if (groups.length!==1) {
+        if(groups.length>1 && assessment)assessment.status='ambiguous';
+        return [];
+    }
     if (!mentioned.length && !explicitWorld(query)) {
         // A plausible mainline match takes precedence over an unqualified recollection.
         const threshold=Math.max(2,groups[0].reduce((best,x)=>Math.max(best,x.strength),0)*0.75);
@@ -406,7 +415,7 @@ export async function resolve(ref,owner,signal) {
     return {name:docs[0].label,positions,texts:docs.map(doc=>doc.lines.find(l=>l.focus).parts.before),
         labels:docs.map(doc=>doc.lines.find(l=>l.focus).label), summary:memory ? worldMessageText(memory.summary) : null};
 }
-function readSpan(ref,live) {
+export function readSpan(ref,live) {
     const r=ref.range;
     if (!r || !Number.isInteger(r.anchor) || !Number.isInteger(r.start) || !Number.isInteger(r.end))return null;
     const text=live.texts[r.anchor];
@@ -429,25 +438,23 @@ export async function refresh(picks,owner,signal) {
 // The transport may add tool envelopes or media after selection. Use only these
 // already verified sources if the final request has less headroom than expected.
 export async function fitRequest(picks,room,query,signal) {
-    if(measureQuotes(quotes(picks)).total<=room.total)return picks;
+    if(fits(picks,room,picks.every(p=>p.ref.range.whole)))return picks;
     const available=room.total-estimateTokens(contextRule)-48;
     if(available<12)return [];
     const overview=overviewCue.test(query);
     const budget={...room,tokens:Math.min(available,room.tokens,overview?1800:600),fragments:overview?8:3};
-    if(picks.every(p=>p.ref.range.whole)){
-        const names=[...new Set(picks.map(p=>p.name))],terms=termsFor(query,names);
-        const docs=picks.filter(p=>!p.ref.range.brief).map(p=>{
-            const r=p.ref.range,strength=score(p.excerpt,terms).strength;
-            return {i:p.ref.anchors[r.anchor].index,text:p.excerpt,source:{label:p.name},ref:p.ref,
-                type:p.type,slot:r.anchor,rank:strength,strength,summary:''};
-        });
-        const found=await pickPassages(docs,terms,query,overview || !terms.length,budget,signal);
-        if(found.length)found[0].ref.range.focus=true;
-        return found.sort(plotOrder);
-    }
-    const result=[];
-    for(const p of picks)if(fits([...result,p],budget))result.push(p);
-    return result;
+    // The brief is optional; dropping it must never discard an otherwise fitting whole story.
+    const narrative=picks.filter(p=>!p.ref.range.brief);
+    if(narrative.length && fits(narrative,room,narrative.every(p=>p.ref.range.whole)))return narrative;
+    const names=[...new Set(narrative.map(p=>p.name))],terms=termsFor(query,names);
+    const docs=narrative.map(p=>{
+        const r=p.ref.range,strength=score(p.excerpt,terms).strength;
+        return {i:p.ref.anchors[r.anchor].index,text:p.excerpt,source:{label:p.name},ref:p.ref,
+            type:p.type,slot:r.anchor,offset:r.start,rank:strength,strength,summary:''};
+    });
+    const found=await pickPassages(docs,terms,query,overview || !terms.length,budget,signal);
+    if(found.length)found[0].ref.range.focus=true;
+    return found.sort(plotOrder);
 }
 // A tool continuation replays the same evidence. A new conversational follow-up advances.
 export async function replay(refs,owner,signal,budget=initialBudget) {
@@ -520,4 +527,85 @@ export async function continueRecall(refs,owner,signal,budget=initialBudget,quer
         if(picks.length)picks.at(-1).ref.range.focus=true;
         return picks;
     }catch{cancellation(signal);return [];}
+}
+
+// Work only on the transport copy of locally produced grep returns. Assistant
+// signatures, invocation IDs, queries, other tools and stored UI results stay intact.
+function trimGrep(messages, ids) {
+    return messages.map(m=>{
+        if(m.role!=='tool' || !ids.has(m.tool_call_id))return m;
+        const body=JSON.parse(m.content);
+        if(body.status!=='ok' || !body.results?.length)return m;
+        const results=body.results.slice(0,2).map(hit=>{
+            const text=String(hit.dialogueText || '');
+            const at=Math.max(0,...(hit.matchedTerms || []).slice(0,1).map(t=>text.toLowerCase().indexOf(t.toLowerCase())));
+            const start=Math.max(0,at-36), end=Math.min(text.length,Math.max(start+144,at+72));
+            return {...hit,dialogueText:(start?'…':'')+text.slice(start,end)+(end<text.length?'…':'')};
+        });
+        return {...m,content:JSON.stringify({...body,resultCount:body.results.length,abridged:true,results})};
+    });
+}
+export function grepReceipt(messages, ids) {
+    const grepCounts={hit:0,empty:0,error:0};
+    let grep='absent';
+    for(const m of messages) {
+        if(m.role!=='tool' || !ids.has(m.tool_call_id))continue;
+        let status;
+        try { status=JSON.parse(m.content).status; } catch { /* malformed local result */ }
+        grep=status==='ok'?'hit':status==='empty'?'empty':'error';
+        grepCounts[grep]++;
+    }
+    return {grep,grepCounts};
+}
+function addEvidence(messages,index,picks) {
+    const outgoing=messages.slice(),slot=outgoing[index], data={平行世界资料:quotes(picks)};
+    if(slot.role==='tool'){
+        const input=JSON.parse(slot.content);
+        if(input.source!=='user_input' || !outgoing.some(m=>m.role==='assistant' &&
+            m.tool_calls?.some(c=>c.id===slot.tool_call_id && c.function?.name==='read_user_input'))) return null;
+        outgoing[index]={...slot,content:JSON.stringify({...input,...data})};
+    }else if(slot.role==='user'){
+        const appendix='\n\n'+JSON.stringify(data);
+        outgoing[index]={...slot,content:Array.isArray(slot.content)?[...slot.content,{type:'text',text:appendix}]:slot.content+appendix};
+    }else return null;
+    const system=outgoing.findIndex(m=>m.role==='system');
+    if(system<0)outgoing.unshift({role:'system',content:contextRule});
+    else outgoing[system]={...outgoing[system],content:outgoing[system].content+'\n\n'+contextRule};
+    return outgoing;
+}
+export async function composeRecall({messages,tools,index,picks,query,capacity,grepIds,canContinue,signal}) {
+    let base=messages,room=capacity.room(base,tools);
+    const gather=()=>({room,base,measured:capacity.measure(base,tools),picks:[],extraTokens:0,
+        status:room.reason || 'capacity_insufficient'});
+    const cost=measureQuotes(quotes(picks)).total;
+    if(cost>room.total && grepIds.size) {
+        base=trimGrep(base,grepIds);
+        room=capacity.room(base,tools);
+    }
+    // Reserve a bounded allowance for another native-tool envelope when there is
+    // spare room. Never force a fitting full story to fragment for this reserve.
+    if(canContinue) {
+        const reserve=Math.max(0,Math.min(512,room.total-cost));
+        if(reserve)room=capacity.room(base,tools,{toolReserve:reserve});
+    }
+    const result=gather();
+    if(!base[index])return {...result,status:'input_unavailable'};
+    let budget={...storyBudget(query,true),total:room.total};
+    // Real serializers can add escaping or framing. One bounded refit after
+    // measuring the full outgoing envelope covers that difference.
+    for(let fit=0;fit<2;fit++){
+        const fitted=await fitRequest(picks,budget,query,signal);
+        if(!fitted.some(p=>!p.ref.range.brief))break;
+        const outgoing=addEvidence(base,index,fitted);
+        if(!outgoing)return {...result,status:'input_unavailable'};
+        const final=capacity.room(outgoing,tools);
+        const measured=capacity.measure(outgoing,tools);
+        const extraTokens=Math.max(0,measured.localTokens-result.measured.localTokens);
+        if(final.available>=0 && extraTokens<=MAX_EXTRA){
+            return {...result,measured,messages:outgoing,picks:fitted,extraTokens,
+                status:fitted.every(p=>p.ref.range.whole)?'full':'excerpt'};
+        }
+        budget={...budget,total:Math.max(0,Math.min(budget.total,cost)-Math.max(0,-final.available,extraTokens-MAX_EXTRA)-24)};
+    }
+    return result;
 }

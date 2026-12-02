@@ -107,6 +107,9 @@ const log=[], good=x=>console.log('PASS '+x);
       }finally{await wr(key,before)}
   });
   assert.deepEqual(expanded,{full:true,tight:true,noRoom:true});
+  // The earlier chat action schedules the normal autosave. Wait for those
+  // transactions before attributing any writes to the standalone recall read.
+  await page.waitForTimeout(1600);
   const readonlyProbe=await page.evaluate(async()=>{
     const original=IDBDatabase.prototype.transaction, seen=[];
     IDBDatabase.prototype.transaction=function(store,mode,...rest){seen.push(mode||'readonly');return original.call(this,store,mode,...rest)};
@@ -249,13 +252,14 @@ const log=[], good=x=>console.log('PASS '+x);
   const beforeRetry=log.length;
   await ask('还记得白礁番外的潮汐灯塔钥匙吗？');
   const retries=log.slice(beforeRetry).filter(r=>r.kind==='chat');
-  assert.equal(retries.length,2);
+  assert.equal(retries.length,1,'重新核验发现正文已编辑，应本地结束重试');
   assert.ok(retries[0].q.messages.some(m=>m.role==='tool'&&JSON.parse(m.content).平行世界资料?.some(x=>x.片段.includes('白色贝壳'))));
-  assert.ok(!JSON.stringify(retries[1].q.messages).includes('白色贝壳'));
+  const stopped=await appEval(page,app=>app.worldRecallReceipts.at(-1));
+  assert.deepEqual([stopped.status,stopped.sent],['source_invalid',false]);
   assert.ok(!(await appEval(page,app=>app.chatHistory.at(-1).worldRecallSources?.length)));
   await page.evaluate(async old=>{const k='chat_char-a__branch__side',rows=await rd(k);rows[3].content=old;await wr(k,rows)},pair[1].content);
   await appEval(page,app=>{app.settings.model='sim-chat'});
-  good('Gemini 保持原输入工具与抗截断重试；两次发送之间改写来源，第二次请求及最终回复撤下旧依据');
+  good('Gemini 保持原输入工具与抗截断重试；两次发送之间改写来源，本地停止第二次请求且不新增回复依据');
   const owner='char-a',ref=refs[0];
   const live=()=>page.evaluate(async({ref,owner})=>{try{return await recall.resolve(ref,owner)}catch{return null}},{ref,owner});
   await page.evaluate(async()=>{let m=await rd('classic_memories_char-a__branch__side');m[0].enabled=false;await wr('classic_memories_char-a__branch__side',m)});

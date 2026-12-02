@@ -1079,6 +1079,13 @@
                 <div
                     class="input-area-mobile absolute bottom-0 left-0 right-0 w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
                     <div class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col">
+                        <div v-if="worldRecallNotice" class="recall-request-notice" role="status">
+                            <div>{{ worldRecallNotice.text }}
+                                <button v-if="worldRecallNotice.capacity" type="button" :disabled="isConversationBusy"
+                                    @click="openRecallCapacitySettings">查看模型容量</button>
+                            </div>
+                            <button type="button" class="recall-notice-close" aria-label="收起召回提示" @click="dismissWorldRecallNotice">×</button>
+                        </div>
                         <button v-if="mailboxDevelopmentEnabled && proactiveSettings.enabled" type="button" @click="requestMailboxDevelopmentTest"
                             :disabled="isConversationBusy || storyBranchSwitching || switchingCharacterIndex !== -1 || activeStoryBranchId !== 'main'"
                             class="mb-2 rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs text-gray-600 disabled:opacity-40">
@@ -1879,6 +1886,24 @@
                                         刷新可用模型列表
                                     </button>
                                 </div>
+
+                                <section id="recall-channel-capacity" tabindex="-1" aria-labelledby="recall-limit-title" class="pt-6 mt-6 border-t border-gray-100 space-y-3">
+                                    <h4 id="recall-limit-title" class="settings-subheading">跨世界召回容量</h4>
+                                    <p class="text-sm break-words">当前聊天模型 · {{ settings.model || '尚未选择' }}</p>
+                                    <p class="text-sm">{{ capacityDisplay.text }}</p>
+                                    <label for="recall-limit-kind" class="settings-label">服务商提供的容量类型</label>
+                                    <select id="recall-limit-kind" v-model="capacityDraft.kind" class="settings-control">
+                                        <option value="input">最大输入</option><option value="total">输入＋输出总窗口</option>
+                                    </select>
+                                    <p id="recall-limit-help" class="text-xs text-gray-500">最大输入指一次能交给模型的内容量。总窗口由输入和回答共用，会先留出回答空间。请按当前 API 通道的说明填写。手动值和通道声明同时存在时采用较小限额。</p>
+                                    <label class="settings-label" for="recall-limit-number">容量（tokens）</label>
+                                    <input id="recall-limit-number" type="text" inputmode="numeric" pattern="[0-9]*" class="settings-control" v-model="capacityDraft.value" aria-describedby="recall-limit-help" autocomplete="off">
+                                    <div class="flex flex-wrap gap-2">
+                                        <button type="button" class="settings-action" :disabled="capacitySaving" @click="saveChannelCapacity">保存容量</button>
+                                        <button v-if="capacityDisplay.hasManual" type="button" class="settings-action" :disabled="capacitySaving" @click="clearChannelCapacity">清除手动值</button>
+                                    </div>
+                                    <p v-if="capacityStatus" role="status" class="text-sm">{{ capacityStatus }}</p>
+                                </section>
 
                                 <!-- Image Generation Settings -->
                                 <div class="pt-6 border-t border-gray-100 mt-6">
@@ -2985,7 +3010,7 @@
 
     <script>
         (function (stamp) {
-            ['built-in-content', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
+            ['built-in-content', 'core-utils', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
                 'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });

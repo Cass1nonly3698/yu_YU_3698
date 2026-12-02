@@ -570,6 +570,7 @@ const app = createApp({
             apiKey: DEFAULT_API_CONFIG.apiKey,
             apiProviderId: DEFAULT_API_PROVIDER_ID,
             apiProviderKeys: {},
+            recallChannelLimits: [],
             customApiUrl: '',
             model: DEFAULT_API_CONFIG.qualityModel,
             contextSize: MAX_CONTEXT_SIZE,
@@ -1699,7 +1700,7 @@ const app = createApp({
             const previous = settings.realTimePreference;
             settings.realTimePreference = preference;
             try {
-                await setStoredValue('settings', settings);
+                await saveGeneralSettingsNow();
                 realTimeSettingsStatus.value = '现实时间设置已保存。';
             } catch (_) {
                 settings.realTimePreference = previous;
@@ -1714,7 +1715,7 @@ const app = createApp({
                 settings.contextSize = MAX_CONTEXT_SIZE;
                 normalizeActiveToolAggressivenessSettings();
                 if (saveCharacters) await saveCharactersNow();
-                await setStoredValue('settings', settings);
+                await saveGeneralSettingsNow();
                 await setStoredValue('presets', presets.value);
                 await setStoredValue('regex', regexScripts.value);
                 await setStoredValue('global_regex', globalRegexScripts.value);
@@ -1828,6 +1829,7 @@ const app = createApp({
                 }
 
                 const savedSettings = await getStoredValue('settings');
+                lastSavedChannel=channelIdentity(savedSettings);
                 if (savedSettings) {
                     Object.keys(savedSettings).forEach(key => {
                         if (Object.prototype.hasOwnProperty.call(settings, key)) {
@@ -1843,9 +1845,11 @@ const app = createApp({
                 } else {
                     normalizeApiProviderSettings();
                 }
+                restoreCapacityBindings();
                 settings.realTimePreference = realTimeClock.normalizePreference(settings.realTimePreference);
                 Object.assign(realTimeDraft, { mode: settings.realTimePreference.mode, ianaZone: settings.realTimePreference.ianaZone || '' });
                 RPHubChatPreferences.restore(settings, await getStoredValue('chat_preferences_v2'));
+                resetCapacityDraft();
                 settings.fontSize = normalizeFontSize(settings.fontSize);
                 if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
                 if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
@@ -2377,7 +2381,7 @@ const app = createApp({
         });
         // This display-only toggle saves its allowlisted preference without resaving chat or memory.
         const settingsForAutoSave = () => Object.fromEntries(Object.keys(settings)
-            .filter(key => key !== 'showMemoryCitations' && key !== 'residenceNavPosition').map(key => [key, settings[key]]));
+            .filter(key => key !== 'showMemoryCitations' && key !== 'residenceNavPosition' && key !== 'recallChannelLimits').map(key => [key, settings[key]]));
         watch([settingsForAutoSave, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
             if (!_initComplete) return;
             debouncedSave();
@@ -3492,6 +3496,195 @@ const app = createApp({
             collapseNativeReasoning(chatHistory.value[chatHistory.value.length - 1]);
         };
 
+        // A profile belongs to one provider configuration generation. Endpoint and
+        // key are compared in memory only. Changing either invalidates that
+        // provider's saved limits; switching slots/providers keeps their profiles.
+        const capacityRoutes = new Map();
+        const capacityRevision = ref(0);
+        let availableModelsRoute=null, lastSavedChannel=null;
+        const capacitySaving = ref(false);
+        const capacityDraft = reactive({kind:'input',value:''});
+        const capacityStatus = ref('');
+        const capacityProfiles = () => Array.isArray(settings.recallChannelLimits) ? settings.recallChannelLimits : [];
+        const profileFor = provider => capacityProfiles().find(p=>p && p.provider===provider);
+        const manualFor = (provider,model) => {
+            const records=profileFor(provider)?.models;
+            return Array.isArray(records) ? records.find(m=>m?.id===model && ['input','total'].includes(m.kind) &&
+                Number.isSafeInteger(m.value) && m.value>0) : undefined;
+        };
+        const capacityEndpoint = url => buildApiEndpoint(url, 'chat/completions');
+        const configuredCapacityEndpoint=(record,provider)=>capacityEndpoint(
+            provider===record.apiProviderId ? record.apiUrl :
+            isCustomApiProviderId(provider) ? record.customApiUrl : getApiProviderById(provider)?.apiUrl);
+        const configuredCapacityKey=(record,provider)=>String(
+            (provider===record.apiProviderId ? record.apiKey : record.apiProviderKeys?.[provider]) || '').trim();
+        const channelFields=['apiProviderId','apiUrl','apiKey','customApiUrl','apiProviderKeys'];
+        // Exact route configuration last read or committed in this tab. The
+        // comparison stays in memory, including keys. Nothing is hashed or logged.
+        function channelIdentity(record={}){
+            record=record || {};
+            const keys=record.apiProviderKeys || {};
+            return JSON.stringify([record.apiProviderId,record.apiUrl,record.apiKey,record.customApiUrl,
+                Object.keys(keys).sort().map(provider=>[provider,keys[provider]])]);
+        }
+        async function saveGeneralSettingsNow(){
+            const previous=settings.recallChannelLimits;
+            let wroteOwnChannel=true;
+            const preserveChannel=(prior,next)=>{
+                if(channelIdentity(prior)===lastSavedChannel || channelIdentity(prior)===channelIdentity(next))return;
+                // A competing window saved its channel first. Ordinary preference
+                // changes still save, without reverting that window's configuration.
+                wroteOwnChannel=false;
+                for(const field of channelFields){
+                    if(Object.hasOwn(prior,field))next[field]=prior[field];
+                    else delete next[field];
+                }
+            };
+            const committed=await RPHubStorage.saveGeneralSettings(settings,preserveChannel,(provider,prior,next)=>
+                configuredCapacityEndpoint(prior,provider)===configuredCapacityEndpoint(next,provider) &&
+                configuredCapacityKey(prior,provider)===configuredCapacityKey(next,provider));
+            if(!committed || !wroteOwnChannel)return;
+            lastSavedChannel=channelIdentity(committed);
+            const actual=committed.recallChannelLimits;
+            if(actual && previous===settings.recallChannelLimits && JSON.stringify(previous)!==JSON.stringify(actual)){
+                const manual=manualFor(settings.apiProviderId,settings.model);
+                const clean=capacityDraft.value===String(manual?.value ?? '') && capacityDraft.kind===(manual?.kind || 'input');
+                settings.recallChannelLimits=actual;
+                if(clean)resetCapacityDraft();
+            }
+        }
+        const makeCapacityRoute = (provider,endpoint,key) => ({
+            provider,endpoint,key,scope:profileFor(provider)?.scope || generateUUID(),metadata:new Map(),metadataAt:0,samples:new Map(),generation:0
+        });
+        function restoreCapacityBindings() {
+            capacityRoutes.clear();
+            for(const profile of capacityProfiles()){
+                if(!profile || !Array.isArray(profile.models))continue;
+                const provider=profile.provider;
+                const url=provider===settings.apiProviderId ? settings.apiUrl
+                    : isCustomApiProviderId(provider) ? settings.customApiUrl : getApiProviderById(provider)?.apiUrl;
+                if(url)capacityRoutes.set(provider,makeCapacityRoute(provider,capacityEndpoint(url),String(settings.apiProviderKeys?.[provider]||'').trim()));
+            }
+        }
+        function getCapacityRoute(){
+            const provider=settings.apiProviderId, endpoint=capacityEndpoint(settings.apiUrl), key=String(settings.apiKey || '').trim();
+            const previous=capacityRoutes.get(provider);
+            if(previous?.endpoint===endpoint && previous.key===key)return previous;
+            if(previous && profileFor(provider))settings.recallChannelLimits=capacityProfiles().filter(p=>p?.provider!==provider);
+            const route=makeCapacityRoute(provider,endpoint,key);
+            capacityRoutes.set(provider,route);
+            return route;
+        }
+        const routeIsCurrent = route => route.provider===settings.apiProviderId && route.endpoint===capacityEndpoint(settings.apiUrl) &&
+            route.key===String(settings.apiKey || '').trim() && capacityRoutes.get(route.provider)===route;
+        function declaredFor(route,model){
+            const age=Date.now()-route.metadataAt;
+            return age>=0 && age<86400000 ? route.metadata.get(model) : undefined;
+        }
+        watch(currentView,view=>{if(view==='models')capacityRevision.value++;});
+        function getRecallCapacity(model=settings.model){
+            const route=getCapacityRoute();
+            let observations=route.samples.get(model);
+            if(!observations){observations=[];route.samples.set(model,observations);}
+            const manual=manualFor(route.provider,model), declared=declaredFor(route,model);
+            const sameLimits=()=>{
+                const updated=manualFor(route.provider,model), limits=declaredFor(route,model);
+                return manual?.kind===updated?.kind && manual?.value===updated?.value &&
+                    (declared?.input ?? null)===(limits?.input ?? null) && (declared?.total ?? null)===(limits?.total ?? null);
+            };
+            return RPHubChannelCapacity.makeSession({manual,declared,observations,
+                current:()=>routeIsCurrent(route) && settings.model===model &&
+                    sameLimits()});
+        }
+        const capacityDisplay=computed(()=>{
+            void capacityRevision.value;
+            const route=getCapacityRoute(), declared=declaredFor(route,settings.model), manual=manualFor(route.provider,settings.model);
+            const values=[];
+            if(declared?.input)values.push('通道最大输入 '+declared.input.toLocaleString());
+            if(declared?.total)values.push('通道总窗口 '+declared.total.toLocaleString());
+            if(manual)values.push('手动'+(manual.kind==='input'?'最大输入 ':'总窗口 ')+manual.value.toLocaleString());
+            return {text:values.join(' · ') || '通道尚未提供容量。长对话可在这里填写服务商给出的数值。',hasManual:!!manual};
+        });
+        function resetCapacityDraft(){
+            const route=getCapacityRoute(), m=manualFor(route.provider,settings.model);
+            capacityDraft.kind=m?.kind==='total'?'total':'input';
+            capacityDraft.value=m ? String(m.value):'';
+            capacityStatus.value='';
+        }
+        watch(()=>[settings.model,settings.apiProviderId,settings.apiUrl,settings.apiKey],()=>{
+            if(!_initComplete)return;
+            if(availableModelsRoute && !routeIsCurrent(availableModelsRoute)){
+                availableModels.value=[];
+                availableModelsRoute=null;
+            }
+            resetCapacityDraft();
+        });
+        async function storeChannelCapacity(clear=false){
+            if(capacitySaving.value || !_initComplete)return false;
+            const model=settings.model, route=getCapacityRoute(), value=Number(capacityDraft.value);
+            if(!model || !settings.apiUrl || !route.key){
+                capacityStatus.value='请先配置当前聊天模型、API 地址及密钥。';return false;
+            }
+            if(!clear && (!/^\d+$/.test(String(capacityDraft.value).trim()) || !Number.isSafeInteger(value) || value<1)){
+                capacityStatus.value='请输入大于零的整数，单位为 tokens。';return false;
+            }
+            const kind=capacityDraft.kind==='total'?'total':'input', expected=manualFor(route.provider,model);
+            const routeMismatch=()=>Object.assign(Error('通道已变动。'),{code:'CAPACITY_ROUTE_CHANGED'});
+            let ownsChannel=false;
+            const apply=(saved={})=>{
+                if(!routeIsCurrent(route) || settings.model!==model)throw routeMismatch();
+                const provider=route.provider;
+                ownsChannel=channelIdentity(saved)===lastSavedChannel;
+                const savedProvider=saved.apiProviderId || getApiProviderByUrl(saved.apiUrl)?.id || 'custom';
+                const matching=savedProvider===provider && capacityEndpoint(saved.apiUrl)===route.endpoint &&
+                    String(saved.apiKey || '').trim()===route.key &&
+                    (!saved.apiProviderKeys?.[provider] || String(saved.apiProviderKeys[provider]).trim()===route.key);
+                let next=saved,profiles=Array.isArray(saved.recallChannelLimits)?saved.recallChannelLimits:[];
+                if(!matching){
+                    // Commit this tab's unsaved channel and capacity atomically.
+                    // An intervening channel edit in another tab wins.
+                    if(!ownsChannel)throw routeMismatch();
+                    next={...saved,apiProviderId:provider,apiUrl:settings.apiUrl,apiKey:settings.apiKey,
+                        apiProviderKeys:{...saved.apiProviderKeys,[provider]:settings.apiKey}};
+                    if(isCustomApiProviderId(provider))next.customApiUrl=settings.apiUrl;
+                    if(configuredCapacityEndpoint(saved,provider)!==route.endpoint || configuredCapacityKey(saved,provider)!==route.key)
+                        profiles=profiles.filter(p=>p?.provider!==provider);
+                }
+                const profile=profiles.find(p=>p?.provider===provider);
+                const localScope=profileFor(provider)?.scope;
+                if(localScope && profile?.scope && localScope!==profile.scope)throw routeMismatch();
+                const models=Array.isArray(profile?.models)?profile.models:[];
+                const latest=models.find(m=>m?.id===model);
+                if(latest?.kind!==expected?.kind || latest?.value!==expected?.value)
+                    throw Object.assign(Error('此模型的容量已在其他窗口修改。'),{code:'CAPACITY_CONFLICT'});
+                const edited=models.filter(m=>m?.id!==model);
+                if(!clear)edited.push({id:model,kind,value});
+                const result=profiles.filter(p=>p?.provider!==provider);
+                if(edited.length)result.push({provider,scope:profile?.scope || route.scope,models:edited});
+                return {...next,recallChannelLimits:result};
+            };
+            capacitySaving.value=true;
+            try{
+                const committed=await RPHubStorage.updateRecallChannelLimits(apply);
+                if(ownsChannel)lastSavedChannel=channelIdentity(committed);
+                if(routeIsCurrent(route)){
+                    settings.recallChannelLimits=committed.recallChannelLimits;
+                    if(settings.model===model){
+                        resetCapacityDraft();
+                        capacityStatus.value=clear?'已清除当前模型的手动容量。':'当前模型的容量已保存。';
+                    }
+                }
+                return true;
+            }catch(error){
+                if(error.code==='CAPACITY_ROUTE_CHANGED' || error.code==='CAPACITY_CONFLICT'){
+                    capacityStatus.value='通道或容量已变动。请重新打开应用核对当前配置后再保存。';
+                }else capacityStatus.value='容量未能保存，原配置已保留。';
+                return false;
+            }finally{capacitySaving.value=false;}
+        }
+        const saveChannelCapacity=()=>storeChannelCapacity();
+        const clearChannelCapacity=()=>storeChannelCapacity(true);
+
         // API & Models
         const fetchModels = async (isManual = false) => {
             const apiKey = String(settings.apiKey || '').trim();
@@ -3499,15 +3692,36 @@ const app = createApp({
                 if (isManual) showToast('请先填写当前 API 预设的 Key', 'info');
                 return;
             }
+            const route=getCapacityRoute(), generation=++route.generation;
             try {
                 if (isManual) showToast('正在获取模型列表...', 'info');
                 const url = buildApiEndpoint(settings.apiUrl, 'models');
                 const data = await requestJson({ url, apiKey });
-                availableModels.value = data.data || [];
+                if(!routeIsCurrent(route) || route.generation!==generation)return;
+                availableModelsRoute=route;
+                availableModels.value = Array.isArray(data.data)?data.data:[];
+                const metadata=new Map(), duplicateIds=new Set();
+                for(const entry of availableModels.value){
+                    if(typeof entry?.id!=='string')continue;
+                    if(metadata.has(entry.id))duplicateIds.add(entry.id);
+                    metadata.set(entry.id,RPHubChannelCapacity.declaration(entry));
+                }
+                duplicateIds.forEach(id=>metadata.delete(id));
+                for(const [model,samples] of route.samples){
+                    const old=declaredFor(route,model), next=metadata.get(model);
+                    if((old?.input??null)!==(next?.input??null) || (old?.total??null)!==(next?.total??null))samples.length=0;
+                }
+                route.metadata=metadata;
+                route.metadataAt=Date.now();
+                capacityRevision.value++;
                 if (isManual) showToast(`成功获取 ${availableModels.value.length} 个模型`, 'success');
             } catch (error) {
                 console.error(error);
-                showToast('获取模型失败: ' + error.message, 'error');
+                if(routeIsCurrent(route) && route.generation===generation){
+                    route.metadata.clear();
+                    capacityRevision.value++;
+                    showToast('获取模型失败: ' + error.message, 'error');
+                }
             }
         };
 
@@ -4260,7 +4474,7 @@ const app = createApp({
                 // 只删除最新一轮的记忆，保留之前的
                 const snapshot = await ensureConversationMessageIds();
                 syncMemoryConversationBindings(snapshot, { backfill: true });
-                const currentTurn = snapshot.turns.length;
+                const currentTurn = getConversationTurnAtIndexFromSnapshot(snapshot, index);
                 removeClassicMemoriesFromTurn(currentTurn);
                 await Promise.all([saveClassicMemoriesNow(), saveMemorySettingsNow()]);
                 await generateResponse(startTime, { reuseGeneratingState: true });
@@ -4383,7 +4597,7 @@ const app = createApp({
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
-        const loadWorldRecall = () => import('./world-recall.js?v=3');
+        const loadWorldRecall = () => import('./world-recall.js?v=4');
         const worldRecallAvailable = true; // A compatibility rollback keeps attribution readers and disables new recall.
         const worldDiscussionNote = '主线对话曾提及独立平行世界，剧情细节须按需核验原世界。';
         const localWorldDiscussionText = message => {
@@ -4417,13 +4631,21 @@ const app = createApp({
             const userQuery = String(latestUserMessage?.content || '');
             const requestBranch = activeStoryBranchId.value;
             const sameScope = () => currentCharacter.value?.uuid === generationCharacterId
-                && activeStoryBranchId.value === requestBranch && chatHistory.value[latestUserIndex] === latestUserMessage;
+                && activeStoryBranchId.value === requestBranch && chatHistory.value[latestUserIndex] === latestUserMessage
+                && String(latestUserMessage?.content || '')===userQuery;
             const allowWorldRecall = () => {
                 if (!worldRecallAvailable || !memorySettings.enabled || memorySettings.worldRecall !== true || proactive ||
                     requestBranch !== STORY_BRANCH_MAIN_ID || !sameScope()) return false;
                 try { return !localStorage.getItem('rp_hub_full_backup_pending_v1'); } catch { return false; }
             };
-            let worldApi, worldPicks = [], liveWorldPicks = [], worldDiscussion = false;
+            // This state belongs to one user action, including its native-tool continuations.
+            // The assistant bubble records only evidence for visible output.
+            const recallTurn = options.recallTurn || { owner:generationCharacterId, branch:requestBranch, user:latestUserMessage,
+                enabled:allowWorldRecall(), picks:[], assessment:{status:'not_found'}, grepIds:new Set() };
+            if(recallTurn.discussion && (recallTurn.owner!==generationCharacterId || recallTurn.branch!==requestBranch
+                || recallTurn.user!==latestUserMessage))return;
+            let worldApi, liveWorldPicks = [], worldDiscussion = !!recallTurn.discussion;
+            let measurement, pendingReceipt, capacity, stopRecallGuard, assemblyStart = performance.now();
             let requestTools = !proactive && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
 
             if (!currentCharacter.value) {
@@ -4870,7 +5092,7 @@ const app = createApp({
                 if (!worldDiscussion || !sameScope()) return;
                 message.worldDiscussion = true;
                 if (latestUserMessage) latestUserMessage.worldDiscussion = true;
-                if (liveWorldPicks.length) message.worldRecallSources = liveWorldPicks.map(p => p.ref);
+
             };
             const ensureAssistantMessage = (content = '', reasoning = '') => {
                 if (assistantMessage) return assistantMessage;
@@ -4891,8 +5113,36 @@ const app = createApp({
                 return assistantMessage;
             };
 
+            let committedReceipt = null;
+            const previousText = continuingAssistantMessage ? parseCot(continuingAssistantMessage.content || '').main : '';
+            const priorReceipt=continuingAssistantMessage && {
+                version:continuingAssistantMessage.worldRecallReceiptVersion,
+                sources:continuingAssistantMessage.worldRecallSources,
+                groups:continuingAssistantMessage.worldRecallSourceGroups
+            };
+            const commitVisibleEvidence = () => {
+                if (!worldDiscussion || !sameScope() || !assistantMessage || !pendingReceipt?.sent
+                    || committedReceipt===pendingReceipt) return;
+                const visible = parseCot(assistantMessage.content).main;
+                if (!visible?.trim() || visible===previousText) return;
+                committedReceipt=pendingReceipt;
+                const sources=liveWorldPicks.map(p=>p.ref);
+                const previous=assistantMessage.worldRecallSources || [];
+                const lastGroup=assistantMessage.worldRecallSourceGroups?.at(-1)?.sources || previous;
+                if (previousText && JSON.stringify(lastGroup)!==JSON.stringify(sources)) {
+                    const groups=assistantMessage.worldRecallSourceGroups?.slice() || [{part:1,sources:previous}];
+                    groups.push({part:groups.length+1,sources});
+                    assistantMessage.worldRecallSourceGroups=groups;
+                    const distinct=new Map(groups.flatMap(g=>g.sources).map(ref=>[JSON.stringify(ref),ref]));
+                    assistantMessage.worldRecallSources=[...distinct.values()];
+                } else if (!assistantMessage.worldRecallSourceGroups) {
+                    assistantMessage.worldRecallSources=sources;
+                }
+                assistantMessage.worldRecallReceiptVersion=1;
+            };
             let attemptRealTime = null;
             const stampReplyTime = () => {
+                commitVisibleEvidence();
                 if (mailbox || !attemptRealTime || !assistantMessage || !newTimedReplies.has(assistantMessage)
                     || !parseCot(assistantMessage.content).main) return;
                 assistantMessage.realTimeDisplay = attemptRealTime;
@@ -4908,45 +5158,56 @@ const app = createApp({
                 }
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
 
-                if (allowWorldRecall() && !activeToolDepth && !continuationTargetMessage && latestUserMessage) {
-                    try {
-                        worldApi = await loadWorldRecall();
-                        const namedIntent = worldApi.namesWorld(userQuery,storyBranches.value);
-                        const previous = chatHistory.value[latestUserIndex-1];
-                        worldDiscussion = worldApi.explicitWorld(userQuery) || namedIntent;
-                        if (!namedIntent && previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery)) {
-                            worldDiscussion = true;
-                            const budget = worldApi.requestBudget(messages,userQuery,requestTools);
-                            worldPicks = await worldApi.continueRecall(previous.worldRecallSources || [],generationCharacterId,requestSignal,
-                                budget,userQuery);
-                        } else if (namedIntent || worldApi.intent(userQuery)) {
-                            function* mainlineTexts() {
-                                for (const row of chatHistory.value)
-                                    if (row && row!==latestUserMessage && !row.worldDiscussion) yield row.content;
-                                for (const item of getSummarySources(classicMemories.value))
-                                    if (!item.worldDiscussion) yield item.summary;
+                if (allowWorldRecall() || recallTurn.discussion) {
+                    worldApi=await loadWorldRecall().catch(()=>null);
+                    // Capacity and selection are separate. Pick at most the existing incremental guard;
+                    // fit once the input slot, signed protocol history and actual tool list are known.
+                    if (!activeToolDepth && worldApi && latestUserMessage) {
+                        const named=worldApi.namesWorld(userQuery,storyBranches.value);
+                        const previous=chatHistory.value[latestUserIndex-1];
+                        const follow=!named && previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery);
+                        worldDiscussion=worldApi.explicitWorld(userQuery) || named || !!follow ||
+                            (worldApi.intent(userQuery) && /[《「【]/u.test(userQuery));
+                        try {
+                            if(follow) {
+                                const refs=previous.worldRecallSourceGroups?.at(-1)?.sources || previous.worldRecallSources || [];
+                                recallTurn.assessment.worldId=refs[0]?.world;
+                                recallTurn.picks=await worldApi.continueRecall(refs,generationCharacterId,requestSignal,
+                                    worldApi.storyBudget(userQuery),userQuery);
+                                if(!recallTurn.picks.length && refs.length) {
+                                    const focus=refs.find(r=>r.range?.focus) || refs[0];
+                                    try { await worldApi.resolve(focus,generationCharacterId,requestSignal); }
+                                    catch { recallTurn.assessment.status='source_invalid'; }
+                                }
+                            } else if(named || worldApi.intent(userQuery)) {
+                                function* mainlineTexts() {
+                                    for(const row of chatHistory.value)if(row && row!==latestUserMessage && !row.worldDiscussion)yield row.content;
+                                    for(const item of getSummarySources(classicMemories.value))if(!item.worldDiscussion)yield item.summary;
+                                }
+                                recallTurn.picks=await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent:named,
+                                    budget:worldApi.storyBudget(userQuery,named),assessment:recallTurn.assessment,
+                                    embedding:existingQueryEmbedding,signal:requestSignal,localTexts:mainlineTexts(),
+                                    previousTopic:previous?.worldDiscussion && chatHistory.value[latestUserIndex-2]?.role==='user'
+                                        ? chatHistory.value[latestUserIndex-2].content : ''});
                             }
-                            worldPicks = await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent,
-                                budget:worldApi.requestBudget(messages,userQuery,requestTools,namedIntent),
-                                embedding:existingQueryEmbedding,signal:requestSignal,localTexts:mainlineTexts(),
-                                previousTopic:previous?.worldDiscussion && chatHistory.value[latestUserIndex-2]?.role==='user'
-                                    ? chatHistory.value[latestUserIndex-2].content : ''});
+                        } catch(error) {
+                            if(requestSignal.aborted)throw error;
+                            recallTurn.assessment.status='source_invalid';
                         }
-                    } catch (error) { if (requestSignal.aborted) throw error; }
+                    }
+                    if(worldApi) {
+                        capacity=recallTurn.capacity || await getRecallCapacity(requestModel);
+                        recallTurn.capacity=capacity;
+                    }
                 }
-                if (allowWorldRecall() && continuationTargetMessage?.worldRecallSources?.length) {
-                    try {
-                        worldApi = await loadWorldRecall();
-                        worldPicks = await worldApi.replay(continuationTargetMessage.worldRecallSources,generationCharacterId,requestSignal,
-                                worldApi.requestBudget(messages,userQuery,requestTools,true));
-                    } catch (error) { if (requestSignal.aborted) throw error; }
-                }
-                if ((worldPicks.length || continuationTargetMessage?.worldDiscussion) && requestTools.some(isWebActiveTool)) {
+                worldDiscussion ||= recallTurn.picks.length>0 || !!(continuationTargetMessage?.worldDiscussion || latestUserMessage?.worldDiscussion && !proactive);
+                recallTurn.discussion=worldDiscussion;
+                if (worldDiscussion && requestTools.some(isWebActiveTool)) {
                     requestTools = requestTools.filter(tool=>!isWebActiveTool(tool));
                     if (activeToolPrompt) messages = messages.map(m=>m.role==='system' && typeof m.content==='string'
                         ? {...m,content:m.content.replace(activeToolPrompt,buildActiveToolSystemPrompt(requestTools))} : m);
                 }
-                worldDiscussion ||= !!(continuationTargetMessage?.worldDiscussion || latestUserMessage?.worldDiscussion && !proactive);
+
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const latestUserSlot = proactive ? -1 : messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex));
@@ -4965,7 +5226,7 @@ const app = createApp({
                 }
 
                 // 必须在正则、角色合并和记忆处理之后追加，保留 tool_call_id 及服务端签名。
-                if (!continuationTargetMessage?.worldDiscussion || worldPicks.length) messages.push(...activeToolMessages);
+                messages.push(...activeToolMessages);
                 if (proactive) messages.push({ role: 'system', content: proactive.instruction });
                 // 上下文查看器的数据只给弹窗用，长对话里整理一次要上百毫秒，等请求发出后再做。
                 const contextViewerInput = { messages, budgetedEntries, triggeredEntries, postprocessedChatHistory, worldInfoSettings };
@@ -4981,6 +5242,16 @@ const app = createApp({
                     ...(reasoning_details ? { reasoning_details } : {}),
                     ...(extra_content ? { extra_content } : {})
                 }));
+                // The clock can insert a system message and clone the input. Track the
+                // designated user by ordinal, or the paired input-tool result by call ID.
+                const userOrdinal=apiMessages.slice(0,latestUserSlot+1).filter(m=>m.role==='user').length;
+                const inputCallId=inputIndex>=0 ? apiMessages[inputIndex+2]?.tool_call_id : null;
+                const finalInputIndex=wire=>{
+                    if(latestUserSlot<0)return -1;
+                    if(inputCallId)return wire.findIndex(m=>m.role==='tool' && m.tool_call_id===inputCallId);
+                    let count=0;
+                    return wire.findIndex(m=>m.role==='user' && ++count===userOrdinal);
+                };
                 const prepareRequest = () => {
                     if (inputIndex >= 0) {
                         // UUID 转成零宽字符，每次实际请求（含自动重试）生成新的前缀。
@@ -5006,14 +5277,7 @@ const app = createApp({
                 const mapRequestMessages = (outgoing, attempt) => {
                     attemptRealTime = null;
                     if (requestSignal.aborted) return outgoing;
-                    if (worldDiscussion && !liveWorldPicks.length && allowWorldRecall()) {
-                        // No verified source (including conflicting worlds): don't fill gaps with invented facts.
-                        const note=worldApi?.followup(userQuery)
-                            ? '用户正在追问已经谈起的番外。本轮没有核验到更晚的剧情，别虚构后续，也别因此否认记得这篇番外。'
-                            : '用户提到了平行世界。本轮没有核验到对应剧情，细节不清楚时自然询问，不补写为主线经历。';
-                        outgoing = withWorldInstruction(outgoing,note);
-                    }
-                    if (worldDiscussion && sameScope() && latestUserMessage) latestUserMessage.worldDiscussion = true;
+                    if (worldDiscussion && sameScope() && latestUserMessage) latestUserMessage.worldDiscussion=true;
                     const withoutMailboxClock = now => {
                         if (!mailbox || !Number.isFinite(proactive.lastInteraction)) return outgoing;
                         const copy = outgoing.slice();
@@ -5038,39 +5302,76 @@ const app = createApp({
                         return outgoing;
                     }
                 };
+                if (worldDiscussion && recallTurn.enabled) {
+                    const controller=abortController.value;
+                    stopRecallGuard=watch([()=>memorySettings.enabled,()=>memorySettings.worldRecall,()=>currentCharacter.value?.uuid,
+                        activeStoryBranchId,()=>settings.model,()=>settings.apiUrl,()=>settings.apiKey],()=>{
+                        if (!allowWorldRecall() || !capacity?.current()) abortSafely(controller,'Recall scope changed');
+                    },{flush:'sync'});
+                }
                 const responseResult = await requestTrackedChatCompletion({
                     model: requestModel,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
-                    mapRequestMessages: worldPicks.length ? async (outgoing, attempt) => {
-                        liveWorldPicks = allowWorldRecall() ? await worldApi.refresh(worldPicks,generationCharacterId,requestSignal) : [];
-                        if (!sameScope() || requestSignal.aborted) throw createAbortReason();
-                        if (!allowWorldRecall()) liveWorldPicks = [];
-                        const room=worldApi.requestBudget(outgoing,userQuery,buildActiveToolDefinitions(requestTools),true);
-                        const fitting=await worldApi.fitRequest(liveWorldPicks,room,userQuery,requestSignal);
-                        if (fitting!==liveWorldPicks) liveWorldPicks=await worldApi.refresh(fitting,generationCharacterId,requestSignal);
-                        if (!sameScope() || requestSignal.aborted) throw createAbortReason();
-                        if (!allowWorldRecall()) liveWorldPicks=[];
-                        worldDiscussion ||= liveWorldPicks.length > 0;
-                        const index = inputIndex >= 0 ? inputIndex+2 : latestUserSlot;
-                        const slot = outgoing[index];
-                        if (!liveWorldPicks.length || !slot || !['user','tool'].includes(slot.role)) {
-                            liveWorldPicks = [];
-                            return mapRequestMessages(outgoing,attempt);
+                    mapRequestMessages: async (outgoing,attempt,tools) => {
+                        if(attempt>1)assemblyStart=performance.now();
+                        pendingReceipt=null; measurement=null; liveWorldPicks=[];
+                        const timed=mapRequestMessages(outgoing,attempt);
+                        if(!worldDiscussion || !recallTurn.enabled) {
+                            if(capacity?.current())measurement=capacity.measure(timed,tools);
+                            return timed;
                         }
-                        // Keep quotations at data priority. Only the fixed scope rule enters the system prompt.
-                        const records = {平行世界资料:worldApi.quotes(liveWorldPicks)};
-                        const appendix = '\n\n'+JSON.stringify(records);
-                        const copy = outgoing.slice();
-                        if (inputIndex >= 0) {
-                            copy[index] = {...slot,content:JSON.stringify({...JSON.parse(slot.content),...records})};
-                        } else {
-                            const content = Array.isArray(slot.content)
-                                ? [...slot.content,{type:'text',text:appendix}] : slot.content+appendix;
-                            copy[index] = {...slot,content};
+
+                        const stage=attempt>1?'retry':activeToolDepth?'continuation':reuseGeneratingState?'regenerate':'send';
+                        const receipt=(status,room,base=timed)=>({
+                            status,stage,attempt,turnStart:!activeToolDepth && attempt===1,sent:false,
+                            worldId:recallTurn.assessment.worldId || recallTurn.picks[0]?.ref.world,
+                            baseTokens:room?.baseTokens ?? null,roomTokens:room?.total ?? null,extraTokens:0,storyChars:0,briefChars:0,
+                            limit:room?.inputLimit,capacitySource:room?.limitSource,margin:room?.margin,outputReserve:room?.outputReserve,
+                            toolReserve:room?.toolReserve,calibrated:room?.calibrated,localTokens:room?.localTokens,assemblyMs:Math.round(performance.now()-assemblyStart),
+                            ...(worldApi?.grepReceipt(base,recallTurn.grepIds) || {grep:'absent',grepCounts:{hit:0,empty:0,error:0}})
+                        });
+                        const hold=(status,room,base)=>{
+                            if(requestSignal.aborted || !sameScope())throw createAbortReason();
+                            recordWorldReceipt(receipt(status,room,base));
+                            throw Object.assign(new Error('本次跨线回忆已暂停，请查看聊天中的提示。'),{recallBlocked:true});
+                        };
+                        if(!worldApi || !capacity?.current() || !allowWorldRecall())hold('source_invalid');
+                        const room=capacity.room(timed,tools);
+                        if(recallTurn.assessment.status==='source_invalid')hold('source_invalid',room);
+                        if(!recallTurn.picks.length) {
+                            const status=recallTurn.assessment.status;
+                            const note=worldApi.followup(userQuery)?
+                                '用户正在追问已经谈起的番外。本轮没有核验到更晚的剧情，别虚构后续，也别因此否认记得这篇番外。':
+                                '用户提到了平行世界。本轮没有核验到对应剧情，细节不清楚时自然询问，不补写为主线经历。';
+                            const copy=withWorldInstruction(timed,note);
+                            if(capacity.room(copy,tools).rawInputExceeded)hold('capacity_insufficient',room);
+                            measurement=capacity.measure(copy,tools);
+                            pendingReceipt=receipt(status,room);
+                            pendingReceipt.extraTokens=Math.max(0,measurement.localTokens-room.localTokens);
+                            return copy;
                         }
-                        return withWorldInstruction(mapRequestMessages(copy,attempt),worldApi.contextRule);
-                    } : mapRequestMessages,
+                        const result=await worldApi.composeRecall({messages:timed,tools,index:finalInputIndex(timed),
+                            picks:recallTurn.picks,query:userQuery,capacity,grepIds:recallTurn.grepIds,canContinue:requestTools.length>0,signal:requestSignal});
+                        // The fitted ranges are slices of these originals. Revalidate the entire
+                        // plan at the last await, including material referenced by earlier signed calls.
+                        const confirmed=await worldApi.refresh(recallTurn.picks,generationCharacterId,requestSignal);
+                        if(confirmed.length!==recallTurn.picks.length || !allowWorldRecall() || !capacity.current())hold('source_invalid',result.room);
+                        if(!result.messages)hold(result.status,result.room,result.base);
+                        liveWorldPicks=result.picks;
+                        if(requestSignal.aborted || !sameScope())throw createAbortReason();
+                        pendingReceipt=receipt(result.status,result.room,result.base);
+                        pendingReceipt.extraTokens=result.extraTokens;
+                        for(const p of liveWorldPicks)pendingReceipt[p.ref.range.brief?'briefChars':'storyChars']+=Array.from(p.excerpt).length;
+                        measurement=result.measured;
+                        return result.messages;
+                    },
+                    onDispatch: !worldDiscussion || !recallTurn.enabled ? undefined : () => {
+                        if(!pendingReceipt)return;
+                        if(!allowWorldRecall() || !capacity?.current())throw createAbortReason();
+                        pendingReceipt.sent=true;
+                        recordWorldReceipt(pendingReceipt);
+                    },
                     logResponse: true,
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
@@ -5118,6 +5419,10 @@ const app = createApp({
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
                 if (activeToolDepth > 0 && !responseResult.toolCalls.length && !responseResult.content.trim()) {
                     throw new Error('工具调用完成，但 API 未返回正文，请重新尝试。');
+                }
+                if(capacity?.current() && measurement && ['stop','tool_calls'].includes(responseResult.finishReason)) {
+                    const input=window.RPHubChannelCapacity.calibrationInput(responseResult.usage);
+                    if(input!==null)capacity.record(measurement,input);
                 }
                 if (!responseResult.isStream) {
                     const { content, reasoning } = responseResult;
@@ -5168,13 +5473,22 @@ const app = createApp({
                 const errorMessage = cancelled ? '生成已中止' : (error.message || '生成失败');
                 if (proactive && !cancelled) showToast(`主动消息失败，本次回访不再重试：${errorMessage}`, 'warning');
                 const targetMessage = assistantMessage || continuingAssistantMessage;
+                if(error.contextLimitExceeded && pendingReceipt && sameScope()) {
+                    recordWorldReceipt({...pendingReceipt,status:'capacity_rejected',sent:false,turnStart:false,
+                        extraTokens:0,storyChars:0,briefChars:0,providerRejected:true});
+                }
                 if (cancelled) {
                     wasCancelled = true;
                     showToast('生成已中止', 'info');
                     isGenerating.value = false;
                     isThinking.value = false;
                 }
-                if (targetMessage) {
+                if (error.recallBlocked) {
+                    if(continuationToolCall) {
+                        continuationToolCall.status='error';
+                        continuationToolCall.error='本次跨线回忆已暂停';
+                    }
+                } else if (targetMessage) {
                     appendAssistantResponseError(targetMessage, errorMessage);
                     if (continuingAssistantMessage) activeToolContinuationHasResponse.value = true;
                 } else if (!proactive) {
@@ -5193,6 +5507,14 @@ const app = createApp({
                     const combinedHits = [...previousHits, ...styleFilterHits]
                         .map(normalizeStyleFilterHit)
                         .filter(Boolean);
+                    if(committedReceipt && parseCot(assistantMessage.content).main===previousText){
+                        // The style filter removed this stage's entire visible text.
+                        for(const [key,value] of [['worldRecallReceiptVersion',priorReceipt?.version],
+                            ['worldRecallSources',priorReceipt?.sources],['worldRecallSourceGroups',priorReceipt?.groups]]) {
+                            if(value===undefined)delete assistantMessage[key];
+                            else assistantMessage[key]=value;
+                        }
+                    }
                     if (combinedHits.length) assistantMessage.styleFilterHits = combinedHits;
                     else delete assistantMessage.styleFilterHits;
                 }
@@ -5240,7 +5562,7 @@ const app = createApp({
 
                 wasCancelled ||= requestSignal.aborted;
                 const activeToolContinued = !wasCancelled && !generationFailed && toolResponse
-                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth)
+                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth, recallTurn)
                     : false;
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
@@ -5265,6 +5587,7 @@ const app = createApp({
             }
             } finally {
                 // Also clean up if prompt/context preparation fails before the API try block.
+                stopRecallGuard?.();
                 isGenerating.value = false;
                 isReceiving.value = false;
                 isThinking.value = false;
@@ -6533,7 +6856,7 @@ const app = createApp({
             return steps;
         };
 
-        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth) => {
+        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth, recallTurn) => {
             const toolAbort = new AbortController();
             activeToolQueueAbortController = toolAbort;
             activeToolQueueRunning.value = true;
@@ -6546,6 +6869,7 @@ const app = createApp({
                 const records = await Promise.all(response.toolCalls.map(async (call, position) => {
                     const toolUi = requestUis.get(call.index ?? position);
                     const toolCall = parseNativeActiveToolCall(call, requestTools);
+                    if (toolCall.tool?.type===ACTIVE_TOOL_KEYWORD_TYPE && recallTurn) recallTurn.grepIds.add(call.id);
                     let payload;
                     try {
                         if (toolAbort.signal.aborted) throw createAbortReason();
@@ -6589,7 +6913,7 @@ const app = createApp({
                 await saveChatHistoryNow();
                 if (toolAbort.signal.aborted) throw createAbortReason();
                 await generateResponse(Date.now(), {
-                    activeToolDepth: activeToolDepth + 1,
+                    activeToolDepth: activeToolDepth + 1, recallTurn,
                     continueAssistantMessageId: assistantMessage.id,
                     continuationToolCallId: continuationToolUi.id
                 });
@@ -8733,6 +9057,63 @@ const app = createApp({
         const memoryStats = computed(() => ({ activeTotal: classicMemories.value.length }));
 
         // 点正文里的记忆引用，查看 AI 当时依据的总结记忆；按编号在当前分支的记忆（含已合并的原始总结）里查找。
+        // Session-only counts from the chat sender. Keep all prompt text, URLs and source IDs out of this ledger.
+        const worldRecallReceipts = ref([]);
+        const worldRecallNotice = ref(null);
+        let recallSequence = 0;
+        let turnExtraTokens = 0;
+        const recallProblems = {
+            capacity_unknown:'已识别番外。这个模型的通道容量尚未确认，无法确定本次能带入多少剧情。',
+            capacity_insufficient:'本次请求剩余空间不足，放不下可用的番外正文。主线资料已保留。',
+            not_found:'没有找到与这次提问对应的独有剧情。可以核对世界名称及剧情起点。',
+            source_invalid:'这次引用的剧情来源已变动、停用或无法核验。可以到档案柜查看现有原文。',
+            ambiguous:'这次提问对应多个平行世界。请使用其中一个世界的完整名称。',
+            input_unavailable:'无法确认番外资料应放入本轮哪条输入。已暂停这次回忆，原提问仍保留在聊天中。',
+            capacity_rejected:'模型通道拒绝了这次请求的长度。请核对通道为当前模型提供的限额。'
+        };
+        const recallLimits = ['manual','channel','manual+channel','observed','compat','unknown'];
+        const recordWorldReceipt = raw => {
+            const statuses = ['full','excerpt',...Object.keys(recallProblems)];
+            if (activeStoryBranchId.value !== STORY_BRANCH_MAIN_ID || !statuses.includes(raw.status)) return;
+            const count = value => Number.isFinite(value) ? Math.max(0,Math.round(value)) : null;
+            const world = storyBranches.value.filter(b=>b.id!==STORY_BRANCH_MAIN_ID).findIndex(b=>b.id===raw.worldId);
+            if (raw.turnStart) turnExtraTokens=0;
+            const extraTokens = count(raw.extraTokens) ?? 0;
+            if (raw.sent) turnExtraTokens+=extraTokens;
+            const entry = Object.freeze({
+                sequence:++recallSequence,
+                stage:['send','regenerate','retry','continuation'].includes(raw.stage) ? raw.stage : 'unknown',
+                status:raw.status, world:world<0 ? null : world+1, sent:raw.sent===true,
+                baseTokens:count(raw.baseTokens), localTokens:count(raw.localTokens), roomTokens:count(raw.roomTokens), limit:count(raw.limit),
+                margin:count(raw.margin), toolReserve:count(raw.toolReserve), outputReserve:count(raw.outputReserve), calibrated:raw.calibrated===true,
+                capacitySource:recallLimits.includes(raw.capacitySource) ? raw.capacitySource : 'unknown',
+                storyChars:count(raw.storyChars) ?? 0, briefChars:count(raw.briefChars) ?? 0, extraTokens, turnExtraTokens,
+                assemblyMs:count(raw.assemblyMs), attempt:count(raw.attempt),
+                grep:['absent','empty','hit','error'].includes(raw.grep) ? raw.grep : 'absent',
+                grepCounts:Object.freeze({
+                    hit:count(raw.grepCounts?.hit) ?? 0, empty:count(raw.grepCounts?.empty) ?? 0, error:count(raw.grepCounts?.error) ?? 0
+                })
+            });
+            worldRecallReceipts.value=[...worldRecallReceipts.value.slice(-31),entry];
+            worldRecallNotice.value=recallProblems[entry.status] ? {
+                status:entry.status,text:recallProblems[entry.status],capacity:entry.status.startsWith('capacity_')
+            } : null;
+        };
+        const dismissWorldRecallNotice = () => { worldRecallNotice.value=null; };
+        watch([() => currentCharacter.value?.uuid,activeStoryBranchId],()=>{
+            worldRecallReceipts.value=[]; turnExtraTokens=0; dismissWorldRecallNotice();
+        },{flush:'sync'});
+        watch(()=>chatHistory.value.at(-1),last=>{
+            if (last?.role==='user') dismissWorldRecallNotice();
+        },{flush:'sync'});
+        const openRecallCapacitySettings = async () => {
+            if (isConversationBusy.value) return;
+            await openResidenceEntry('models');
+            await nextTick();
+            const section=document.getElementById('recall-channel-capacity');
+            section?.scrollIntoView({block:'center'});
+            section?.focus({preventScroll:true});
+        };
         const memoryCitationNos = ref([]);
         const worldCitationItems = ref([]);
         let citationRequest = 0;
@@ -8744,18 +9125,29 @@ const app = createApp({
             if (!entries.length || activeStoryBranchId.value !== STORY_BRANCH_MAIN_ID) return;
             const request = citationRequest, owner = currentCharacter.value?.uuid;
             worldCitationItems.value = [{no:'world-loading', turnLabel:'平行世界', summary:'正在核对原文…'}];
-            const items = [], seen = new Set();
-            for (const {ref,label} of entries) {
+            const items = [], seen = new Set(), originals = new Map();
+            for (const {ref,label,exact} of entries) {
                 if (request !== citationRequest) return;
                 if (!ref || ref.owner !== owner) continue;
                 const {range, ...sourceRef} = ref;
-                const key = JSON.stringify(sourceRef);
+                const sourceKey = JSON.stringify(sourceRef);
+                const key = JSON.stringify([label,sourceKey,exact && range ? [range.anchor,range.start,range.end] : null]);
                 if (seen.has(key)) continue;
                 seen.add(key);
                 try {
-                    const live = await (await loadWorldRecall()).resolve(ref,owner);
-                    items.push({no:'world-'+items.length, turnLabel:label+' · '+live.name,
-                        summary:live.texts.map((text,i)=>live.labels[i]+'：'+text).join('\n\n')});
+                    const api = await loadWorldRecall();
+                    if (!originals.has(sourceKey)) originals.set(sourceKey,await api.resolve(ref,owner));
+                    const live=originals.get(sourceKey);
+                    const original=live.texts.map((text,i)=>live.labels[i]+'：'+text).join('\n\n');
+                    const item={no:'world-'+items.length,turnLabel:label+' · '+live.name,summary:original};
+                    if (exact) {
+                        const excerpt=api.readSpan(ref,live);
+                        if (!excerpt) throw Error('来源区间已失效');
+                        item.summary=excerpt;
+                        item.portion=range.brief?'本次送入的创作要求':'本次送入的剧情正文';
+                        if (live.texts.length>1 || excerpt!==live.texts[range.anchor]) item.original=original;
+                    }
+                    items.push(item);
                 } catch {
                     items.push({no:'world-'+items.length, turnLabel:'平行世界来源', summary:'来源已变动、已停用或暂不可核验。'});
                 }
@@ -8774,12 +9166,14 @@ const app = createApp({
                 };
             }).concat(worldCitationItems.value);
         });
-        const showMemoryCitation = (nos, refs = []) => {
+        const showMemoryCitation = (nos, refs = [], verified=false, groups) => {
             closeMemoryCitation();
             const numbers = [...new Set(String(nos || '').split(',').map(Number).filter(no => Number.isInteger(no) && no > 0))];
             memoryCitationNos.value = numbers;
             if (activeStoryBranchId.value !== STORY_BRANCH_MAIN_ID) return;
-            const entries = refs.map(ref=>({ref,label:'本轮参考'}));
+            const entries = verified && Array.isArray(groups) && groups.length>1
+                ? groups.flatMap((group,i)=>(group.sources||[]).map(ref=>({ref,label:'回复第 '+(i+1)+' 段参考',exact:true})))
+                : refs.map(ref=>({ref,label:verified?'本轮参考':'历史关联来源',exact:verified}));
             if (numbers.length) {
                 for (const memory of flattenClassicMemories(classicMemories.value)) {
                     if (!numbers.includes(memory.no)) continue;
@@ -8796,7 +9190,7 @@ const app = createApp({
             return [...new Set([...text.matchAll(/\[M(\d{1,6})\]/g)].map(match => Number(match[1])))].filter(no => no > 0).join(',');
         };
         const openMessageCitations = msg => showMemoryCitation(messageMemoryCitationNos(msg),
-            hasWorldCitation(msg) ? msg.worldRecallSources : []);
+            hasWorldCitation(msg) ? msg.worldRecallSources : [],msg?.worldRecallReceiptVersion===1,msg?.worldRecallSourceGroups);
         const openMemoryCitation = (event) => {
             if (settings.showMemoryCitations) showMemoryCitation(event.target.closest?.('.memory-cite, .memory-cite-text')?.dataset.memoryNos);
         };
@@ -8875,7 +9269,7 @@ const app = createApp({
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
-            try{await setStoredValue('settings',settings);}catch(_){if(Vue.toRaw(settings.residenceNavPosition)===point)settings.residenceNavPosition=previous;showToast('导航位置未能保存，请稍后重试','warning');}
+            try{await saveGeneralSettingsNow();}catch(_){if(Vue.toRaw(settings.residenceNavPosition)===point)settings.residenceNavPosition=previous;showToast('导航位置未能保存，请稍后重试','warning');}
         };
         const leaveForResidenceBackup = async () => { if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}const token=residenceNavigation.prepareReturn();if(!token){if(userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入完整备份将离开当前页面。是否继续？',()=>openFullLocalBackup());showToast('返回位置未能保存，将使用原完整备份入口','warning');return openFullLocalBackup();}await openFullLocalBackup(token); };
         const leaveForResidenceMaintenance = async () => {
@@ -8952,6 +9346,7 @@ const app = createApp({
             }),
             displayedClassicMemories,
             memoryStats, memoryCitationNos, memoryCitationItems, openMessageCitations, hasWorldCitation, closeMemoryCitation, worldRecallAvailable, openMemoryCitation, messageMemoryCitationNos, showMemoryCitation,
+            worldRecallReceipts, worldRecallNotice, dismissWorldRecallNotice, openRecallCapacitySettings,
             clearAllMemories: () => {
                 confirmAction('确定要清空所有总结记忆及其向量吗？两个模式共享这些记忆，此操作无法撤销。', async () => {
                     abortClassicBatchExtraction();
@@ -8961,6 +9356,7 @@ const app = createApp({
                 });
             },
             toggleNavigation, closeNavigation,
+            capacityDraft, capacityStatus, capacityDisplay, capacitySaving, saveChannelCapacity, clearChannelCapacity, getRecallCapacity,
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
