@@ -9,11 +9,12 @@
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILE_BYTES = 180 * 1024 * 1024;
     const PENDING = 'rp_hub_full_backup_pending_v1', LOCK = 'rp-hub-local-data-v1';
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
+    const CALENDAR = 'rp_hub_couple_calendar_v1';
     const NOVEL_LIBRARY = 'rp_hub_novel_library';
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
@@ -106,6 +107,11 @@
             else if (key.startsWith('rp_hub_mailbox_v2_')) out.letters += value.length;
             else if (key === 'rp_hub_presets') out.presets = value.length;
             else if (key === 'rp_hub_global_worldinfo') out.worldinfo += value.length;
+            else if (key === CALENDAR) {
+                const undone = new Set(value.changes.filter(c => c.scope === 'undo').map(c => c.target));
+                out.calendarItems = value.changes.filter(c => c.scope === 'create' && !undone.has(c.id)).length;
+                out.calendarChanges = value.changes.length;
+            }
             else if (key === NOVEL_LIBRARY) {
                 out.novelBooks = value.books.length;
                 out.novelChapters = value.books.reduce((sum, book) => sum + book.chapters.length, 0);
@@ -136,6 +142,11 @@
         const arrayNames = new Set(['presets', 'regex', 'global_regex', 'worldinfo', 'global_worldinfo', 'global_ui_templates', 'active_tools', 'user_profiles', 'token_usage_history']);
         for (const [key, value] of records) {
             const name = key.slice(7);
+            if (key === CALENDAR) {
+                const calendar = typeof module === 'object' && module.exports ? require('./couple-calendar.js') : globalThis.CoupleCalendar;
+                try { calendar.validate(value); }
+                catch (_) { fail('FORMAT', '夫妻日历或修改记录无法校验，已停止处理'); }
+            }
             if (key === NOVEL_LIBRARY) {
                 // Inspect the generator's saved shape without projecting or rebuilding its data.
                 if (!object(value) || value.version !== 1 || !Array.isArray(value.books) ||
@@ -219,7 +230,7 @@
                 for (const record of rows) {
                     const key = typeof record.key === 'string' ? logical(record.key) : record.key;
                     // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
-                    if (!allowed(key) || (key === NOVEL_LIBRARY && (rows !== primary || record.key !== key)))
+                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR].includes(key) && (rows !== primary || record.key !== key)))
                         fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
                     merged.set(key, { key, value: record.value });
                 }
