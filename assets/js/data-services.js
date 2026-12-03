@@ -284,6 +284,7 @@
         saveGeneralSettings,
         saveStoryBoundary,
         saveBranchDirectory,
+        writesArePaused: () => writesPaused,
         setWritesPaused: (paused) => { writesPaused = paused; },
         setStoredValue: (name, value, options = {}) => dbSet(storageKey(name), value, options),
         unwrapForStorage

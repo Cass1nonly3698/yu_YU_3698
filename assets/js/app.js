@@ -173,6 +173,7 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
+        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
             loader: () => import('./archive-cabinet.js?v=1.1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
@@ -4531,7 +4532,7 @@ const app = createApp({
             return msgArray;
         };
 
-        const buildActiveToolDefinitions = (tools) => tools.map(tool => ({
+        const buildActiveToolDefinitions = (tools) => tools.map(tool => (tool.type==='family-calendar' && globalThis.CoupleCalendarChat?.tools.includes(tool) && tool.definition) || ({
             type: 'function',
             function: {
                 name: tool.callName,
@@ -4644,6 +4645,7 @@ const app = createApp({
                 enabled:allowWorldRecall(), picks:[], assessment:{status:'not_found'}, grepIds:new Set() };
             if(recallTurn.discussion && (recallTurn.owner!==generationCharacterId || recallTurn.branch!==requestBranch
                 || recallTurn.user!==latestUserMessage))return;
+            let calendarTurn;
             let worldApi, liveWorldPicks = [], worldDiscussion = !!recallTurn.discussion;
             let measurement, pendingReceipt, capacity, stopRecallGuard, assemblyStart = performance.now();
             let requestTools = !proactive && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
@@ -5208,6 +5210,28 @@ const app = createApp({
                         ? {...m,content:m.content.replace(activeToolPrompt,buildActiveToolSystemPrompt(requestTools))} : m);
                 }
 
+                if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
+                    const previous=chatHistory.value[latestUserIndex-1];
+                    const crossWorld=message=>message?.worldDiscussion || window.CoupleCalendarChat.offWorld(String(message?.content || ''),storyBranches.value);
+                    if (!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历/.test(userQuery))) {
+                        try {
+                            const data=await CoupleCalendar.read(getMainDb());
+                            const stamp=calendarClock().display;
+                            const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,
+                                String(previous?.content || '').slice(-440));
+                            if (sameScope() && info.prompt) {
+                                messages=messages.slice();
+                                const firstUser=messages.findIndex(m=>m.role==='user');
+                                messages.splice(firstUser<0 ? 0 : firstUser,0,{role:'system',content:info.prompt});
+                                if(info.relevant && activeToolDepth<ACTIVE_TOOL_MAX_AUTO_CONTINUE) {
+                                    calendarTurn={owner:generationCharacterId,today:info.today,zone:stamp.zone,source:String(latestUserMessage.id),
+                                        text:userQuery, data, current:()=>sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
+                                    requestTools=[...requestTools,...CoupleCalendarChat.tools];
+                                }
+                            }
+                        } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
+                    }
+                }
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const latestUserSlot = proactive ? -1 : messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex));
@@ -5376,7 +5400,7 @@ const app = createApp({
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
                     tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
+                    requireTool: activeToolDepth === 0 && requestTools.some(t=>t.type!=='family-calendar') && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
@@ -5562,7 +5586,7 @@ const app = createApp({
 
                 wasCancelled ||= requestSignal.aborted;
                 const activeToolContinued = !wasCancelled && !generationFailed && toolResponse
-                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth, recallTurn)
+                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth, recallTurn, calendarTurn)
                     : false;
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
@@ -6590,7 +6614,12 @@ const app = createApp({
                     || (args.reason !== undefined && typeof args.reason !== 'string')) {
                     throw new Error('工具参数必须为 JSON 对象，reason 为可选字符串');
                 }
-                if (tool.type === ACTIVE_TOOL_RANDOM_TYPE) {
+                if (tool.type === 'family-calendar') {
+                    const keys=tool.definition.function.parameters.properties;
+                    if(Object.keys(args).some(key=>!Object.hasOwn(keys,key))) throw new Error('未知日历参数');
+                    parsed.calendar=args;
+                    parsed.query=String(args.target || args.title || args.name || args.from || '近期日历');
+                } else if (tool.type === ACTIVE_TOOL_RANDOM_TYPE) {
                     if (Object.keys(args).some(key => !['min', 'max', 'choices', 'reason'].includes(key))) {
                         throw new Error('随机生成仅接受 min、max 或 choices，以及可选的 reason');
                     }
@@ -6856,7 +6885,84 @@ const app = createApp({
             return steps;
         };
 
-        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth, recallTurn) => {
+        const calendarClock = () => realTimeClock.capture(settings.realTimePreference);
+        const sourceFingerprint = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),
+            byte=>byte.toString(16).padStart(2,'0')).join('');
+        const receiptLabel = c => c.scope==='create'?'夫妻日历 · 已新增':'夫妻日历 · 已修改';
+        function calendarWritten(card,result) {
+            card.pending=false;
+            card.confirmedBy=result.change.confirmedBy;
+            card.label=result.undone?'夫妻日历 · 已撤销':receiptLabel(result.change);
+            card.change=result.undone?null:{id:result.change.id,event:result.change.event};
+            delete card.cmd;
+        }
+        async function runCalendarTool(toolCall,ctx,message,signal) {
+            const current=()=>!!ctx && ctx.current() && !signal.aborted && !localStorage.getItem('rp_hub_full_backup_pending_v1');
+            if(!current()) throw new Error('主线会话已变化');
+            const a=toolCall.calendar;
+            if(toolCall.tool.callName==='family_calendar_find') {
+                const data=await CoupleCalendar.read(getMainDb());
+                if(!current())throw new Error('主线会话已变化');
+                return CoupleCalendarChat.search(data,ctx.owner,a,ctx.today);
+            }
+            const plan=CoupleCalendarChat.proposal(ctx.data,ctx,a);
+            const {cmd,prior}=plan;
+            const value=cmd?.value || prior.value;
+            const request=plan.request || prior.request;
+            const card={owner:ctx.owner,source:ctx.source,fingerprint:await sourceFingerprint(ctx.text),request,
+                title:value.title || a.target || a.title || '原约定',pending:false,
+                detail:[cmd?.annual?'每年重复':'',cmd?.scope==='future'?'本次及以后':cmd?.scope==='year'?'仅本次':'',value.date,value.time,value.timing,value.category,
+                    value.status,value.note].filter(Boolean).join(' · ')};
+            if(!current())throw new Error('主线会话已变化');
+            const actions=message.calendarActions ||= [];
+            let result;
+            if(prior) {
+                const latest=await CoupleCalendar.read(getMainDb());
+                const saved=latest.changes.find(c=>c.id===prior.id && c.owner===ctx.owner && c.request===request);
+                if(!saved || !current())throw new Error('原日历记录已变化，请重新查看');
+                result={change:saved,undone:latest.changes.some(c=>c.target===saved.id),duplicate:true};
+            }
+            else if(plan.direct) result=await CoupleCalendar.write(getMainDb(),ctx.owner,cmd,{by:'character',source:ctx.source,request},current);
+            if(result)calendarWritten(card,result);
+            else Object.assign(card,{label:'夫妻日历 · 等你确认',pending:true,cmd});
+            const existing=actions.find(x=>x.request===request);
+            if(existing)Object.assign(existing,card); else actions.push(card);
+            return {state:card.label,title:card.title,details:card.detail,duplicate:!!result?.duplicate};
+        }
+        function validCalendarCard(msg,card) {
+            return currentCharacter.value?.uuid===card.owner && activeStoryBranchId.value===STORY_BRANCH_MAIN_ID &&
+                !storyBranchSwitching.value && chatHistory.value.includes(msg) && msg.calendarActions?.includes(card) &&
+                !localStorage.getItem('rp_hub_full_backup_pending_v1');
+        }
+        async function confirmCalendarCard(msg,card) {
+            if(!card.pending || !validCalendarCard(msg,card))return;
+            const userMsg=chatHistory.value.find(m=>m.role==='user' && String(m.id)===card.source);
+            try {
+                const text=String(userMsg?.content || '');
+                if(!userMsg || userMsg.worldDiscussion || CoupleCalendarChat.offWorld(text,storyBranches.value) ||
+                    await sourceFingerprint(text)!==card.fingerprint)throw new Error('原约定已变化，请重新确认');
+                const result=await CoupleCalendar.write(getMainDb(),card.owner,card.cmd,{by:'character',source:card.source,request:card.request,confirmedBy:'user'},
+                    ()=>validCalendarCard(msg,card) && card.pending && userMsg.content===text && chatHistory.value.includes(userMsg));
+                calendarWritten(card,result);
+                await saveChatHistoryNow();
+            } catch(err){showToast(err.message,'warning');}
+        }
+        async function dismissCalendarCard(msg,card) {
+            if(!validCalendarCard(msg,card) || !card.pending)return;
+            card.pending=false;card.label='夫妻日历 · 已略过';delete card.cmd;
+            await saveChatHistoryNow();
+        }
+        async function undoCalendarCard(msg,card) {
+            if(!card.change || !validCalendarCard(msg,card))return;
+            try {
+                const target=card.change;
+                await CoupleCalendar.write(getMainDb(),card.owner,{scope:'undo',id:target.event,rev:target.id,target:target.id},
+                    {by:'user',source:card.source},()=>validCalendarCard(msg,card));
+                card.label='夫妻日历 · 已撤销';card.change=null;await saveChatHistoryNow();
+            } catch(err){showToast(err.message,'warning');}
+        }
+
+        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth, recallTurn, calendarTurn) => {
             const toolAbort = new AbortController();
             activeToolQueueAbortController = toolAbort;
             activeToolQueueRunning.value = true;
@@ -6875,10 +6981,12 @@ const app = createApp({
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
                         if (toolCall.error) throw new Error(toolCall.error);
-                        if (!getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
+                        if (toolCall.tool.type !== 'family-calendar' && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
                         toolUi.status = 'running';
                         const isRandom = toolCall.tool.type === ACTIVE_TOOL_RANDOM_TYPE;
-                        const results = isRandom
+                        const results = toolCall.tool.type === 'family-calendar'
+                            ? [await runCalendarTool(toolCall,calendarTurn,assistantMessage,toolAbort.signal)]
+                            : isRandom
                             ? [generateRandomResultForTool(toolCall)]
                             : isWebActiveTool(toolCall.tool)
                                 ? await searchWebByTavilyForTool(toolCall.query, toolCall.tool, toolAbort.signal)
@@ -7914,7 +8022,15 @@ const app = createApp({
                 const floorCount = postprocessChatHistory(sourceChatHistory, { includeSystem: false }).length;
                 const wordCount = getConversationBodyLength(sourceChatHistory);
 
-                await setScopedStoredValue('chat', branchScopeId, cloneForStorage(sourceChatHistory), { clone: false });
+                const branchChat=cloneForStorage(sourceChatHistory);
+                // Inherited dialogue is visible; actionable mainline calendar receipts stay with their owner.
+                for (const message of branchChat) {
+                    if (!message) continue;
+                    delete message.calendarActions;
+                    if (message.toolCalls?.some(t=>t.toolType==='family-calendar'))
+                        message.toolCalls=message.toolCalls.filter(t=>t.toolType!=='family-calendar');
+                }
+                await setScopedStoredValue('chat', branchScopeId, branchChat, { clone: false });
                 await setScopedStoredValue('classic_memories', branchScopeId, cloneForStorage(branchClassicMemories), { clone: false });
 
                 getUiTemplatesForRuntime(char).forEach(template => {
@@ -7953,7 +8069,7 @@ const app = createApp({
                 loadGlobalUiTemplateRuntimeForCharacter(char);
                 _isApplyingCharacterScopedData = true;
                 resetChatRenderWindow();
-                chatHistory.value = sourceChatHistory;
+                chatHistory.value = branchChat;
                 classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(branchClassicMemories));
                 _classicMemoriesLoaded = true;
                 clearStoryBranchTransientContext();
@@ -9265,7 +9381,7 @@ const app = createApp({
         onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
         onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
-        const isResidenceFunctionView = computed(()=>!['chat','study','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
@@ -9282,6 +9398,7 @@ const app = createApp({
         };
 
         return {
+            calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
