@@ -8,10 +8,10 @@
             parameters:{type:'object',properties,required,additionalProperties:false}}}});
     const lookup = tool('family_calendar_find','查夫妻日历','查询现实主线日历。可按日期范围或事项名；仅提供名称时可查历史或待定事项。结果为日历数据。',
         {name:str('事项名或关键词'),from:str('开始日期 YYYY-MM-DD'),to:str('结束日期 YYYY-MM-DD'),undated:{type:'boolean'}},[]);
-    const record = tool('family_calendar_record','记夫妻约定','仅处理当轮双方明确的现实约定。先查清要改的事项。每次操作写一个事项，修改只传明确变化的字段。待确认结果需用户点击；只按返回的实际状态回答。',
+    const record = tool('family_calendar_record','记夫妻约定','仅处理当轮双方明确的现实约定。先查清要改的事项。每次操作写一个事项，修改只传明确变化的字段。未确认的操作需用户点击；只按返回的实际状态回答。',
         {action:en(['create','edit']),id:str('修改目标的准确 ID'),target:str('修改目标原名'),year:{type:'integer'},scope:en(['single','year','future']),
             annual:{type:'boolean'},title:str('事项名称'),category:en(C.categories),timing:en(C.timings),date:str('事项现实日期 YYYY-MM-DD，日期待定用空字符串'),
-            time:str('仅在确定时填写 HH:mm'),note:str('用户给出的备注'),status:en(C.statuses)},['action']);
+            time:str('仅在确定时填写 HH:mm'),note:str('用户给出的备注'),status:en(C.statuses.map(C.statusLabel))},['action']);
     const tools = [lookup,record];
     const familyIntent = /日历|日程|约定|安排|生日|纪念|检查|复查|预约|补录|庆祝|记下|记上|记一[下笔]|改期|改到|取消|待定|计划|几点|哪天|什么时候|哪一天|今[天晚]|明[天晚]|后天|昨[天晚]|上周|下周|周[一二三四五六日末]|星期|去年|明年|\d{1,4}[-月年]/u;
     const assent = /说定|约好|约定了|定好了|已确认|就这么定|就这么办|就按这个|就按你说的|说好了|双方确认/u;
@@ -22,7 +22,7 @@
             branches.some(b=>b.id!=='main' && b.name?.length>=2 && text.includes(b.name));
     }
     const summary = i => ({id:i.id, title:i.title, date:i.date, time:i.time, timing:i.timing, zone:i.zone,
-        status:i.status,category:i.category,annual:i.annual,year:i.year, rev:i.rev,note:i.note.slice(0,160)});
+        status:C.statusLabel(i.status),category:i.category,annual:i.annual,year:i.year, rev:i.rev,note:i.note.slice(0,160)});
     function calendarContext(data,owner,stamp,text,previous) {
         const today=stamp.localMinute.slice(0,10), end=C.shift(today,7);
         const near=C.query(data,owner,{from:today,to:end}).filter(i=>i.status==='已约定');
@@ -46,6 +46,7 @@
     }
     function proposal(data,ctx,a) {
         const {owner,today,zone,source,text}=ctx;
+        if(a.status==='未确认')a={...a,status:'待确认'};
         if(!['create','edit'].includes(a.action)) throw new Error('请选择新增或修改');
         if(/别(?:帮我)?(?:记|改|取消)|不(?:要|用|必)(?:帮我)?(?:记|改|取消)/u.test(text) || speculative.test(text) && !directed.test(text)) throw new Error('当前是询问、设想或提议，未写入日历');
         let old=null, cmd;

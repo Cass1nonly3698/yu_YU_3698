@@ -173,6 +173,7 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
+        ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=1')),
         CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
             loader: () => import('./archive-cabinet.js?v=1.1'),
@@ -2176,12 +2177,46 @@ const app = createApp({
             return task.promise;
         };
 
+        async function hydrateChatImage(card) {
+            if(card.dataset.imageJobState)return;
+            card.dataset.imageJobState='checking';
+            try {
+                const node=card.closest('[data-chat-index]'), i=Number(node?.dataset.chatIndex);
+                const row=chatHistory.value[i],owner=currentCharacter.value?.uuid,world=activeStoryBranchId.value;
+                if(node && row && owner && getMainDb()){
+                    const data=await ShoreShells.read(getMainDb());
+                    const items=data.items.filter(item=>item.owner===owner && item.world===world && Object.keys(item.generated).length);
+                    if(items.length){
+                        const api=await import('./shell-snapshot.js?v=1');
+                        const key=await api.requestKey(card.dataset.imageRequest);
+                        let match;
+                        for(const item of items){
+                            if(item.generated[key] && await api.locate(item,chatHistory.value)===i){match=item;break;}
+                        }
+                        if(match){
+                            const id=match.generated[key],pool=await ShoreShells.read(getMainDb(),ShoreShells.poolKey);
+                            if(!card.isConnected || chatHistory.value[i]!==row || activeStoryBranchId.value!==world)return;
+                            if(!pool[id])throw Error('已收藏的原图无法读取');
+                            card.querySelector('img').src=api.dataUrls({[id]:pool[id]})[id];
+                            card.dataset.imageJobState='done';card.dataset.shellStored=id;
+                            card.classList.remove('is-generating','is-waiting','is-generation-error');return;
+                        }
+                    }
+                }
+            }catch(_){
+                card.dataset.imageJobState='unavailable';
+                card.classList.remove('is-generating');card.classList.add('is-generation-error');
+                const label=card.querySelector('.generated-image-progress-label');
+                if(label)label.textContent='本机原图暂不可用';return;
+            }
+            if(card.isConnected)loadGeneratedImageCard(card);
+        }
         const hydrateGeneratedImages = (root) => {
             const cards = root.matches('.generated-image-card[data-image-request]')
                 ? [root]
                 : [...root.querySelectorAll('.generated-image-card[data-image-request]')];
             cards.forEach(card => {
-                if (!card.dataset.imageJobState) loadGeneratedImageCard(card);
+                if (!card.dataset.imageJobState) hydrateChatImage(card);
             });
         };
 
@@ -3975,6 +4010,7 @@ const app = createApp({
                     role: 'user',
                     name: user.name,
                     content: finalContent,
+                    shellSentAt:realTimeClock.capture(settings.realTimePreference).display,
                     shouldAnimate: true,
                     skipReveal: true,
                     isSelf: true,
@@ -5078,6 +5114,7 @@ const app = createApp({
 
             const createAssistantMessage = (content = '', reasoning = '') => reactive({
                 role: 'assistant',
+                ...(globalThis.ShoreShells ? {shellSentAt:realTimeClock.capture(settings.realTimePreference).display} : {}),
                 ...(proactive ? { proactive: true, _preventContextMerge: true } : {}),
                 name: currentCharacter.value.name,
                 content: content || '',
@@ -6912,7 +6949,7 @@ const app = createApp({
             const card={owner:ctx.owner,source:ctx.source,fingerprint:await sourceFingerprint(ctx.text),request,
                 title:value.title || a.target || a.title || '原约定',pending:false,
                 detail:[cmd?.annual?'每年重复':'',cmd?.scope==='future'?'本次及以后':cmd?.scope==='year'?'仅本次':'',value.date,value.time,value.timing,value.category,
-                    value.status,value.note].filter(Boolean).join(' · ')};
+                    CoupleCalendar.statusLabel(value.status),value.note].filter(Boolean).join(' · ')};
             if(!current())throw new Error('主线会话已变化');
             const actions=message.calendarActions ||= [];
             let result;
@@ -9356,10 +9393,30 @@ const app = createApp({
         const deleteResidenceBranch = () => { selectStoryBranchNode(residenceSelected.value); residencePanel.value = null; deleteSelectedStoryBranch(); };
         const openResidenceEntry = async key => {
             if (key === 'session') { residencePanel.value = 'session'; return; }
+            if(key==='shells'){shells.openShells();return;}
+            if(key==='calendar')shells.shellCalendarDay.value='';
             if(key==='maintenance')return leaveForResidenceMaintenance();
             currentView.value=key;
         };
 
+        const shells=window.useShoreShells({
+            owner:computed(()=>currentCharacter.value?.uuid),world:activeStoryBranchId,history:chatHistory,
+            branchNames:storyBranches,user,character:currentCharacter,ready:startupChatReady,db:getMainDb,
+            zone:()=>calendarClock().display.zone,render:m=>renderMarkdown(processMainContent(parseCot(m.content).main,false).text,m.role),
+            jobUrl:card=>{
+                const img=card.querySelector('img');
+                if(card.dataset.shellStored && img?.src.startsWith('data:image/'))return img.src;
+                const task=[...generatedImageTasks.values()].find(t=>t.cards.has(card) && t.job?.status==='done');
+                if(!task || !img?.src)return '';
+                const url=new URL(img.src);
+                return url.origin===task.baseUrl && url.pathname.startsWith('/api/jobs/') && url.pathname.endsWith('/content')
+                    || /\.(png|jpe?g|gif|webp|avif)$/i.test(url.pathname) ? img.src : '';
+            },
+            busy:()=>isConversationBusy.value||storyBranchSwitching.value,view:currentView,
+            navigate:v=>{currentView.value=v;},goChat:enterResidenceBranch,renderLimit:chatRenderLimit,toast:showToast,
+            loadWorld:id=>loadStoredChatHistory(currentCharacter.value,null,getStoryBranchScopeId(currentCharacter.value.uuid,id)),
+            hasDraft:()=>!!(userInput.value.trim()||pendingChatImages.value.length)
+        });
         const residenceNavigation = window.RPHubResidence.useNavigation({
             view:currentView,ready:startupChatReady,character:()=>currentCharacter.value,branch:()=>activeStoryBranchId.value,
             revision:residenceRevision,renderLimit:()=>chatRenderLimit.value,
@@ -9381,7 +9438,7 @@ const app = createApp({
         onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
         onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
-        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','shells','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
@@ -9398,7 +9455,7 @@ const app = createApp({
         };
 
         return {
-            calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,

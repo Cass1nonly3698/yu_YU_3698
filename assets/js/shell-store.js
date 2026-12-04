@@ -60,7 +60,8 @@
                     result=fn(catalog,pool);
                     if(result.changed){
                         catalog.revision=crypto.randomUUID();
-                        if(b){validate(catalog,pool);store.put(pool,poolKey);}
+                        if(b){validate(catalog,pool);if(result.mediaChanged!==false)store.put(pool,poolKey);}
+                        else if(a.result===undefined)store.add({},poolKey);
                         store.put(catalog,catalogKey);
                     }
                     result.revision=catalog.revision;
@@ -74,9 +75,11 @@
         return mutate(db,(c,p)=>{
             const same=c.items.find(i=>i.owner===item.owner && i.world===item.world && i.source.key===item.source.key);
             if(same)return {item:same,changed:false};
-            for(const [id,image] of Object.entries(images))if(!Object.hasOwn(p,id))p[id]=image;
-            c.items.push(item);return {item,changed:true};
-        },true,guard);
+            let mediaChanged=false;
+            for(const [id,image] of Object.entries(images))if(!Object.hasOwn(p,id)){p[id]=image;mediaChanged=true;}
+            if(!item.refs.length)validate({...empty(),items:[item]},images);
+            c.items.push(item);return {item,changed:true,mediaChanged};
+        },item.refs.length>0,guard);
     }
     function remove(db,id,owner,guard){
         return mutate(db,(c,p)=>{
@@ -85,13 +88,13 @@
             const [item]=c.items.splice(at,1),images={};
             const used=new Set(c.items.flatMap(i=>i.refs));
             for(const key of item.refs)if(!used.has(key)){images[key]=p[key];delete p[key];}
-            return {changed:true,item,images};
+            return {changed:true,item,images,mediaChanged:Object.keys(images).length>0};
         },true,guard);
     }
     function undo(db,removed,guard){
         return mutate(db,(c,p)=>{
             need(c.revision===removed.revision,'拾贝集已有后续修改，无法直接撤销');
-            Object.assign(p,removed.images);c.items.push(removed.item);return {changed:true};
+            Object.assign(p,removed.images);c.items.push(removed.item);return {changed:true,mediaChanged:Object.keys(removed.images).length>0};
         },true,guard);
     }
     function rename(db,id,owner,oldTitle,title,guard){

@@ -1,12 +1,12 @@
 const C = window.CoupleCalendar;
 const {ref,computed,watch,onMounted,onBeforeUnmount} = Vue;
 export default {
-    props:{owner:String, clock:{type:Function,required:true}, database:{type:Function,required:true}},
-    emits:['back'],
+    props:{shellItems:{type:Array,default:()=>[]},initialDay:String,owner:String, clock:{type:Function,required:true}, database:{type:Function,required:true}},
+    emits:['back','shells'],
     setup(props) {
         const stamp = () => props.clock().display;
         const today = ref(stamp().localMinute.slice(0,10));
-        const selected = ref(today.value), month = ref(today.value.slice(0,7));
+        const selected = ref(props.initialDay || today.value), month = ref(selected.value.slice(0,7));
         const data = ref(C.empty()), error = ref(''), form = ref(null), revision = ref(null);
         const scope = ref('single'), undoError = ref(''), historyOpen = ref(false), saving = ref(false);
         const label = by => by === 'character' ? '祁煜' : '我';
@@ -38,6 +38,9 @@ export default {
             return Array.from({length:42},(_,i)=>C.shift(start,i));
         });
         const visible = computed(()=> C.query(data.value,props.owner,{from:cells.value[0],to:cells.value.at(-1),undated:true}));
+        const counts=computed(()=>{const days=new Map();for(const item of props.shellItems){
+            if(item.world==='main' && item.owner===props.owner && item.reply.day)days.set(item.reply.day,(days.get(item.reply.day)||0)+1);
+        }return days;});
         const marked = computed(()=> new Set(visible.value.map(item=>item.date)));
         const dated = computed(()=>visible.value.filter(item=>item.date===selected.value));
         const undated = computed(()=>visible.value.filter(item=>!item.date));
@@ -87,15 +90,16 @@ export default {
         }
         function changeFields(c) {
             if(c.scope==='undo') return '撤销上次操作';
-            if(c.scope==='create')return [c.value.date,c.value.time,c.initial?.status || c.value.status,c.initial?.note || c.value.note].filter(Boolean).join(' · ');
+            if(c.scope==='create')return [c.value.date,c.value.time,C.statusLabel(c.initial?.status || c.value.status),c.initial?.note || c.value.note].filter(Boolean).join(' · ');
             const names={title:'名称',category:'类别',timing:'时间类型',date:'日期',time:'时间',zone:'时区',status:'状态',note:'备注'};
             const before={...data.value,changes:data.value.changes.slice(0,data.value.changes.findIndex(row=>row.id===c.id))};
             const event=C.index(before,props.owner).get(c.event);
             const was=C.occurrence(event,c.year,c.scope==='future');
-            return Object.keys(c.value).filter(k=>c.value[k]!==was?.[k]).map(k=>names[k]+'：'+(was?.[k] || '空')+' → '+(c.value[k] || '空')).join(' · ');
+            const value=(k,v)=>(k==='status'?C.statusLabel(v):v) || '空';
+            return Object.keys(c.value).filter(k=>c.value[k]!==was?.[k]).map(k=>names[k]+'：'+value(k,was?.[k])+' → '+value(k,c.value[k])).join(' · ');
         }
         return {C,today,selected,month,form,scope,revision,error,undoError,saving,historyOpen,cells,dated,undated,marked,changes,
-            label,prettyTime,pick,goMonth,moveMonth,create,edit,switchScope,save,undo,changeTitle,changeFields,
+            counts,statusLabel:C.statusLabel,label,prettyTime,pick,goMonth,moveMonth,create,edit,switchScope,save,undo,changeTitle,changeFields,
             scopeLabels:{create:'新增',single:'修改',year:'仅本次',future:'本次及以后',undo:'撤销'},
             stampLabel:t=>new Date(t).toLocaleString('zh-CN',{timeZone:stamp().zone,hour12:false})};
     },
@@ -105,12 +109,13 @@ export default {
         <template v-if="!form">
           <div class="cal-month"><button aria-label="上个月" @click="moveMonth(-1)">‹</button><label class="cal-month-picker"><strong>{{Number(month.slice(0,4))}} 年 {{Number(month.slice(5))}} 月</strong><input aria-label="选择月份" type="month" :value="month" @change="goMonth($event.target.value)"></label><button aria-label="下个月" @click="moveMonth(1)">›</button><button @click="pick(today)">今天</button></div>
           <div class="cal-grid"><span v-for="w in ['一','二','三','四','五','六','日']" :key="w">{{w}}</span>
-            <button v-for="d in cells" :key="d" :aria-label="d+(marked.has(d)?' 有安排':'')" :aria-pressed="d===selected" :class="{outside:!d.startsWith(month),today:d===today}" @click="pick(d)">{{Number(d.slice(-2))}}<i v-if="marked.has(d)"></i></button></div>
+            <button v-for="d in cells" :key="d" :aria-label="d+(marked.has(d)?' 有安排':'')+(counts.has(d)?' 有拾贝':'')" :aria-pressed="d===selected" :class="{outside:!d.startsWith(month),today:d===today}" @click="pick(d)">{{Number(d.slice(-2))}}<i v-if="marked.has(d)||counts.has(d)"></i></button></div>
           <div class="cal-line"><h2>{{selected}} 的安排</h2><button class="cal-action" :disabled="!owner" @click="create">＋ 新增约定</button></div>
+          <button v-if="counts.get(selected)" class="cal-action" @click="$emit('shells',selected)">当日拾贝 · {{counts.get(selected)}} 条</button>
           <p v-if="!owner">请先选择主线角色。</p>
           <template v-for="(items,i) in [dated,undated]" :key="i"><h2 v-if="i">日期待定</h2>
             <p v-if="!items.length" class="cal-empty">{{i?'暂无待定日期的约定':'当天暂无安排'}}</p>
-            <button class="cal-item" v-for="item in items" :key="item.id" @click="edit(item)"><strong>{{item.title}}</strong><span>{{item.status}}</span><small>{{prettyTime(item)}} · {{item.category}}{{item.annual?' · 每年':''}}</small><small v-if="item.note">{{item.note}}</small></button>
+            <button class="cal-item" v-for="item in items" :key="item.id" @click="edit(item)"><strong>{{item.title}}</strong><span>{{statusLabel(item.status)}}</span><small>{{prettyTime(item)}} · {{item.category}}{{item.annual?' · 每年':''}}</small><small v-if="item.note">{{item.note}}</small></button>
           </template>
           <button class="cal-action cal-history" @click="historyOpen=!historyOpen" :aria-expanded="historyOpen">修改记录（{{changes.length}}）</button>
           <template v-if="historyOpen"><article v-for="c in changes" :key="c.id" class="cal-change"><b>{{scopeLabels[c.scope]}} · {{changeTitle(c)}}</b><small>{{label(c.by)}} · {{stampLabel(c.at)}} {{c.year ? ' · '+c.year+' 年' : ''}}</small><p>{{changeFields(c)}}</p><p v-if="undoError===c.id" role="alert" class="cal-alert">{{error}}</p><button v-if="c.scope!=='undo'" :disabled="saving" @click="undo(c)">撤销这次修改</button></article></template>
@@ -120,7 +125,7 @@ export default {
           <label v-if="revision?.annual">修改范围<select :value="scope" @change="switchScope($event.target.value)"><option value="year">仅本次（{{revision.year}} 年）</option><option value="future">本次及以后（自 {{revision.year}} 年）</option></select></label>
           <label>事项名称<input v-model="form.title" required maxlength="120"></label>
           <div class="cal-fields"><label>类别<select v-model="form.category"><option v-for="v in C.categories">{{v}}</option></select></label>
-          <label>状态<select v-model="form.status"><option v-for="v in C.statuses">{{v}}</option></select></label></div>
+          <label>状态<select v-model="form.status"><option v-for="v in C.statuses" :value="v">{{statusLabel(v)}}</option></select></label></div>
           <label>时间安排<select v-model="form.timing"><option v-for="v in C.timings">{{v}}</option></select></label>
           <div class="cal-fields"><label v-if="form.timing!=='日期待定'">事项日期<input type="date" v-model="form.date" required></label>
           <label v-if="form.timing==='具体时间'">时间<input type="time" v-model="form.time" required></label></div>

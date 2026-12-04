@@ -1,0 +1,30 @@
+.an-root {--an-pearl-rgb:250,238,244;--an-pearl-pink:rgb(var(--an-pearl-rgb));--an-pink-edge:#C58BA9;--an-berry-ink:#412331;--an-raspberry:#965E79}
+.an-root .family-calendar .cal-grid [aria-pressed=true] {background:var(--an-pearl-pink);color:var(--an-berry-ink);box-shadow:inset 0 0 0 1px var(--an-pink-edge)}
+.shell-page .page-scroll {padding:10px 16px max(28px,env(safe-area-inset-bottom));overflow:auto}
+.shell-filter,.shell-controls {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.shell-filter {margin:4px 0 16px}.shell-filter select,.shell-filter button,.shell-expanded input,.shell-expanded button {border:1px solid #c4d9e8;border-radius:10px;background:#f5f9fc;color:#293e52;font:inherit;max-width:100%;padding:7px 10px;min-height:40px}
+.shell-filter label{display:flex;gap:8px;align-items:center;min-width:0}.shell-filter select{min-width:0}
+.shell-card {background:#fffafc;color:var(--an-berry-ink);border:1px solid #e6ceda;border-radius:18px;margin:9px 0;overflow:hidden}
+.shell-open {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;width:100%;padding:13px 15px;text-align:left;overflow-wrap:anywhere}
+.shell-open span,.shell-open small,.shell-expanded>small{font-size:12px;color:#77536a}
+.shell-open strong,.shell-open p{grid-column:1/-1}.shell-open p{font-size:14px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.shell-empty{padding:24px 12px;color:#516778;line-height:1.8}
+.shell-expanded{padding:12px;border-top:1px solid #e6ceda}.shell-part{background:#e7f0f7;color:#293e52;border-radius:12px;margin:10px 0;padding:10px}.shell-part:first-of-type:not(:last-of-type){background:var(--an-pearl-pink)}
+.shell-part iframe{display:block;width:100%;min-height:28px;border:0}.shell-part b{display:block;margin-bottom:4px;font-size:13px}
+.shell-expanded form{display:flex;align-items:end;gap:6px}.shell-expanded input{display:block;width:100%}
+.shell-notice{position:fixed;z-index:80;bottom:max(22%,160px);left:50%;transform:translateX(-50%);background:#fff8fb;color:var(--an-berry-ink);border:1px solid #e1c5d4;border-radius:22px;padding:7px 15px;font:600 14px/1.6 var(--an-ui-font);pointer-events:none;white-space:nowrap}
+.shell-notice button{pointer-events:auto;margin-left:12px;min-height:40px;text-decoration:underline}
+.an-root .message-action-button.shell-bookmark{position:relative;color:var(--an-raspberry)}
+.shell-bookmark svg{width:17px;height:17px}.shell-bookmark[aria-pressed=true]{color:var(--an-raspberry)!important}.shell-bookmark[aria-pressed=true] .bookmark-outline{fill:var(--an-pearl-pink)}.shell-bookmark[aria-pressed=true] .scallop{fill:#e8c2d6}
+.shell-bookmark.picked svg{animation:shell-spring .85s ease-out}.shell-bookmark.picked .scallop{animation:shell-light .9s ease-out}
+.shell-bookmark.picked::after,.shell-bookmark.picked::before{content:'';position:absolute;top:28%;left:58%;width:6px;height:6px;border-radius:50%;background:#e7f0f7cc;border:1px solid #b8d0df;animation:shell-rise .9s ease-out both;pointer-events:none}
+.shell-bookmark.picked::after{left:31%;width:4px;height:4px;animation-delay:.12s}
+@keyframes shell-spring{0%{transform:scale(.88)}35%{transform:scale(1.14)}65%{transform:scale(.97)}100%{transform:scale(1)}}
+@keyframes shell-light{35%{fill:#fff8fb}100%{fill:#e8c2d6}}
+@keyframes shell-rise{0%{opacity:0;transform:translateY(0)}25%{opacity:.85}100%{opacity:0;transform:translateY(-16px)}}
+.shell-location>.centered-message-shell{outline:2px solid var(--an-pink-edge);border-radius:15px}
+@media(max-width:430px){.an-root .message-action-bar:has(.shell-bookmark){max-width:calc(100vw - 74px);width:max-content;gap:0}.an-root .message-action-bar:has(.shell-bookmark) .message-action-button{flex-shrink:1;min-width:20px}}
+@media(prefers-reduced-motion:reduce){.shell-bookmark.picked svg,.shell-bookmark.picked .scallop{animation:none}.shell-bookmark.picked::before,.shell-bookmark.picked::after{display:none}}
+html[data-app-theme="dark"] .shell-page{--page-bg:#1c2831;background:var(--page-bg);color:#e0ebf3}
+html[data-app-theme="dark"] .shell-page .app-topbar :is(h1,button),html[data-app-theme="dark"] .shell-empty{color:#dae6ef}
+html[data-app-theme="dark"] .shell-card{background:#322b35;border-color:#695364;color:#f9eaf1}html[data-app-theme="dark"] .shell-open :is(small,span),html[data-app-theme="dark"] .shell-expanded>small{color:#dfbfd0}
