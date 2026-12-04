@@ -37,6 +37,8 @@
                 + '<link rel="stylesheet" href="assets/css/cottage-atmosphere.css?v=' + stamp + '">');
         })(Date.now());
     </script>
+    <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
+    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=1">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -547,7 +549,8 @@
 
 
         <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><linearGradient id="an-functional-title-stroke" x1="0%" y1="0%" x2="100%" y2="35%"><stop offset="0%" stop-color="#C58BA9"/><stop offset="58%" stop-color="#FFF7FB"/><stop offset="100%" stop-color="#C4D9E8"/></linearGradient></defs></svg>
-        <floating-navigation :view="currentView.startsWith('cabinet') ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
+        <div v-if="shellNotice" class="shell-notice" role="status">{{shellNotice}}<button v-if="shellUndo" @click="undoShell">撤销</button></div>
+        <floating-navigation :view="(currentView.startsWith('cabinet') || ['calendar','shells'].includes(currentView)) ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
         <app-navigation :current-view="currentView" :open="isNavigationOpen"
             :memory-processing="isActiveBatchExtracting"
             :ui-template-running="uiTemplateUpdateStatus.state === 'running'" :user="user"
@@ -560,6 +563,8 @@
 
 
             <residence-spaces v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
+            <calendar-page v-if="currentView==='calendar'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :clock="calendarClock" :database="calendarDatabase" :shell-items="shellItems" :initial-day="shellCalendarDay" @shells="openShells" @back="goBackResidence"></calendar-page>
+            <shell-page v-if="currentView==='shells'" :items="shellItems" :date="shellDate" :font-size="Number(settings.fontSize)||16" :database="calendarDatabase" @back="goBackResidence" @rename="renameShell" @remove="removeShell" @locate="locateShell" @reset-date="shellDate=''"></shell-page>
             <keep-alive :key="currentCharacter?.uuid || 'no-character'">
                 <archive-cabinet v-if="currentView==='cabinet' || currentView==='cabinet-source'" :view="currentView" :owner="currentCharacter?.uuid" @back="goBackResidence" @source="currentView='cabinet-source'"></archive-cabinet>
             </keep-alive>
@@ -896,6 +901,15 @@
                                                 class="ui-template-message-block ui-template-message-block-top">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
+                                            <div v-if="activeStoryBranchId==='main' && msg.role==='assistant' && msg.calendarActions?.length" class="cal-receipts">
+                                                <article v-for="card in msg.calendarActions" :key="card.request" class="cal-receipt">
+                                                    <strong>{{card.label}}</strong><span>{{card.title}}</span>
+                                                    <small>{{String(card.detail || '').split(' · ').map(CoupleStatusLabel).join(' · ')}}</small><small v-if="card.change">记录人 · 祁煜{{card.confirmedBy==='user'?' · 已由你确认':''}}</small>
+                                                    <button v-if="card.pending" type="button" @click="confirmCalendarCard(msg,card)">确认写入日历</button>
+                                                    <button v-if="card.pending" type="button" @click="dismissCalendarCard(msg,card)">略过</button>
+                                                    <button v-if="card.change" type="button" @click="undoCalendarCard(msg,card)">撤销这次修改</button>
+                                                </article>
+                                            </div>
                                             <!-- Main Part -->
                                             <template v-if="parseCot(msg.content).main">
                                                 <div v-if="msg.role === 'assistant' && formatRealTimeHeading(msg.realTimeDisplay)"
@@ -961,6 +975,17 @@
                                             @click="openMessageCitations(msg)"
                                             class="message-style-filter-button" title="查看这条回复的记忆依据">
                                             记忆依据
+                                        </button>
+                                        <button v-if="msg.role==='assistant' || msg.role==='user'" type="button" class="message-action-button shell-bookmark"
+                                            :aria-pressed="!!shellStatus(msg,index)" :aria-label="shellStatus(msg,index)?'取消收藏':'拾起这条消息'" :title="shellStatus(msg,index)?'取消收藏':'拾起这条消息'"
+                                            :class="{picked:shellFlash && shellFlash===shellStatus(msg,index)?.id}" @click="toggleShell(msg,index,$event)">
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path class="bookmark-outline" stroke-width="1.65" d="M5 3.7Q5 2 6.8 2h10.4Q19 2 19 3.7v17.7l-7-4-7 4z"/>
+                                                <g stroke-width="1.25">
+                                                    <path class="scallop" d="M11.2 15.1C9.4 13.8 6.2 11.5 6.2 9.3c0-1.6 1.2-2.6 2.8-2.3C9.4 5.5 10.5 4.8 12 4.8s2.6.7 3 2.2c1.6-.3 2.8.7 2.8 2.3 0 2.2-3.2 4.5-5 5.8z M8.4 12.8l-.85 2.35q-.2.55.45.45l3.2-.5 M15.6 12.8l.85 2.35q.2.55-.45.45l-3.2-.5"/>
+                                                    <path d="m8.9 9.1 2 3.5M12 7.1v5.3m3.1-3.3-2 3.5"/>
+                                                </g>
+                                            </svg>
                                         </button>
                                         <button @click="editMessage(index)"
                                             class="message-action-button"
@@ -3011,7 +3036,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'couple-calendar', 'calendar-chat', 'shell-store', 'shell-actions', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

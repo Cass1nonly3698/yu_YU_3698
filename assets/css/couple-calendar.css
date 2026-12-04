@@ -1,0 +1,47 @@
+.family-calendar {--cal-ink:#293e52;--cal-line:#c4d9e8;--cal-card:#f7fafc;color:var(--cal-ink)}
+.family-calendar .page-scroll {padding:12px 16px max(28px,env(safe-area-inset-bottom));overflow:auto}
+.family-calendar .an-back::before {content:'‹';font-size:28px}
+.family-calendar h2 {font-size:1.02rem;font-weight:650;margin:16px 0 8px}
+.family-calendar button, .family-calendar input, .family-calendar select, .family-calendar textarea {font:inherit;color:inherit}
+.family-calendar button {min-height:44px}
+.family-calendar button:focus-visible, .family-calendar input:focus-visible {outline:2px solid #54778d;outline-offset:2px}
+.family-calendar .cal-month, .family-calendar .cal-line, .family-calendar .cal-fields {display:flex;align-items:center;gap:8px;justify-content:space-between}
+.family-calendar .cal-month label {flex:1;text-align:center}
+.family-calendar .cal-month input {max-width:100%;background:transparent;text-align:center;font-weight:650}
+.family-calendar .cal-month button {min-width:40px}
+.family-calendar .cal-grid {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:10px 4px;border:1px solid var(--cal-line);border-radius:18px;background:var(--cal-card);text-align:center}
+.family-calendar .cal-grid span, .family-calendar .cal-grid button {font-size:.9rem;align-content:center}
+.family-calendar .cal-grid span {padding:5px}
+.family-calendar .cal-grid button {position:relative;border-radius:14px}
+.family-calendar .cal-grid .outside {opacity:.55}
+.family-calendar .cal-grid .today {font-weight:bold}
+.family-calendar .cal-grid [aria-pressed=true], .family-calendar .cal-action {background:#d8e8f2;color:#293e52}
+.family-calendar .cal-grid i {position:absolute;width:4px;height:4px;background:#52728e;bottom:5px;left:calc(50% - 2px);border-radius:50%}
+.family-calendar .cal-line h2 {margin:0}
+.family-calendar .cal-line {margin:18px 0 9px}
+.family-calendar .cal-action, .family-calendar .cal-change button {padding:6px 12px;border-radius:18px;font-weight:600}
+.family-calendar .cal-item, .family-calendar .cal-change, .family-calendar .cal-form {background:var(--cal-card);border:1px solid var(--cal-line);border-radius:16px;padding:12px;margin:6px 0}
+.family-calendar .cal-item {display:grid;grid-template-columns:1fr auto;gap:5px 8px;width:100%;text-align:left;overflow-wrap:anywhere}
+.family-calendar .cal-item small, .family-calendar .cal-change small {display:block;grid-column:1/-1}
+.family-calendar .cal-item span, .family-calendar .cal-item small, .family-calendar .cal-form small, .family-calendar .cal-empty, .family-calendar .cal-change small {font-size:.84rem}
+.family-calendar .cal-empty {padding:7px 0}
+.family-calendar .cal-history {margin-top:14px}
+.family-calendar .cal-change p {white-space:pre-wrap;overflow-wrap:anywhere}
+.family-calendar .cal-change button {text-decoration:underline}
+.family-calendar .cal-form label {display:flex;flex-direction:column;gap:4px;margin:10px 0}
+.family-calendar .cal-fields label {flex:1;min-width:0}
+.family-calendar .cal-form input:not([type=checkbox]), .family-calendar .cal-form textarea, .family-calendar .cal-form select {background:var(--cal-card);border:1px solid var(--cal-line);padding:8px;border-radius:10px;min-width:0;width:100%;min-height:42px}
+.family-calendar .cal-form label.cal-check {flex-direction:row;align-items:center;gap:8px}
+.family-calendar .cal-alert {padding:10px;border:1px solid currentColor;border-radius:12px}
+html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(--page-bg);--cal-card:#263643;--cal-ink:#e0ebf3;--cal-line:#496170}
+.family-calendar .cal-form h2 {margin-top:0}
+.study button.calendar-feature {display:block;width:100%;text-align:left}
+.cal-receipts > .cal-receipt {display:grid;gap:4px;margin:8px 0;padding:10px 14px;border-radius:12px;background:#e7f0f7;color:#293e52;border:1px solid #c4d9e8;font-size:.88rem;overflow-wrap:anywhere}
+.cal-receipts > .cal-receipt small {white-space:pre-line}
+.cal-receipts > .cal-receipt button {min-height:38px;text-align:left;text-decoration:underline}
+.family-calendar .cal-month-picker {position:relative;display:grid;place-items:center;min-height:44px}
+.family-calendar .cal-month-picker input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.family-calendar .cal-month-picker:focus-within {outline:2px solid #54778d;border-radius:10px}
+.family-calendar .cal-change .cal-alert {margin:8px 0}
+html[data-app-theme="dark"] .family-calendar .app-topbar :is(h1,.an-back) {color:var(--cal-ink)}
+html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;color:#e0ebf3;border-color:#496170}
