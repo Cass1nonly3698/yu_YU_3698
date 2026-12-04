@@ -17,11 +17,11 @@
 .an-root .message-action-button.shell-bookmark{position:relative;color:var(--an-raspberry)}
 .shell-bookmark svg{width:17px;height:17px}.shell-bookmark[aria-pressed=true]{color:var(--an-raspberry)!important}.shell-bookmark[aria-pressed=true] .bookmark-outline{fill:var(--an-pearl-pink)}.shell-bookmark[aria-pressed=true] .scallop{fill:#e8c2d6}
 .shell-bookmark.picked svg{animation:shell-spring .85s ease-out}.shell-bookmark.picked .scallop{animation:shell-light .9s ease-out}
-.shell-bookmark.picked::after,.shell-bookmark.picked::before{content:'';position:absolute;top:calc(50% - 5px);left:calc(50% + 1px);width:6px;height:6px;border-radius:50%;background:#e7f0f7b3;border:1px solid #a8c4d8;animation:shell-rise .9s ease-out both;pointer-events:none}
+.shell-bookmark.picked::after,.shell-bookmark.picked::before{content:'';position:absolute;top:calc(50% - 5px);left:calc(50% + 1px);width:6px;height:6px;border-radius:50%;background:#e7f0f7b3;border:1px solid #89a9bf;animation:shell-rise .9s ease-out both;pointer-events:none}
 .shell-bookmark.picked::after{left:calc(50% - 5px);width:4px;height:4px;--shell-drift:-2px;animation-delay:.12s}
 @keyframes shell-spring{0%{transform:scale(.88)}35%{transform:scale(1.14)}65%{transform:scale(.97)}100%{transform:scale(1)}}
 @keyframes shell-light{35%{fill:#fff8fb}100%{fill:#e8c2d6}}
-@keyframes shell-rise{0%{opacity:0;transform:translateY(0)}22%{opacity:.85}100%{opacity:0;transform:translate(var(--shell-drift,2px),-16px)}}
+@keyframes shell-rise{0%{opacity:0;transform:translateY(0)}22%,42%{opacity:.85}100%{opacity:0;transform:translate(var(--shell-drift,2px),-16px)}}
 .shell-location>.centered-message-shell{outline:2px solid var(--an-pink-edge);border-radius:15px}
 @media(max-width:430px){.an-root .message-action-bar:has(.shell-bookmark){max-width:calc(100vw - 74px);width:max-content;gap:0}.an-root .message-action-bar:has(.shell-bookmark) .message-action-button{flex-shrink:1;min-width:20px}}
 @media(prefers-reduced-motion:reduce){.shell-bookmark.picked svg,.shell-bookmark.picked .scallop{animation:none}.shell-bookmark.picked::before,.shell-bookmark.picked::after{display:none}}
