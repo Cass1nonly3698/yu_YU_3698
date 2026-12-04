@@ -109,6 +109,8 @@
         const e = events.get(c.event);
         if (cmd.scope === 'create') {
             requireValue(!e, '该事项已经存在');
+            // Optional outward links are owned by the event, independent of annual occurrences.
+            c.links=[];
             c.value = details(cmd.value);
             if (by==='character') {
                 const yr=yearOf(c.value.date) || new Date(at).getUTCFullYear();
@@ -174,6 +176,8 @@
                 requireValue(c.value && typeof c.value === 'object' && !Array.isArray(c.value) &&
                     Object.keys(c.value).every(k => fields.includes(k) && typeof c.value[k] === 'string'), '日历事项字段无效');
                 if (c.scope === 'create') {
+                    requireValue(c.links===undefined || Array.isArray(c.links) && c.links.every(link=>link &&
+                        ['shell','growth','letter'].includes(link.kind) && typeof link.id==='string' && link.id), '日历关联无效');
                     requireValue(!e.rows.length && typeof c.annual === 'boolean', '日历创建记录重复');
                     const v = details(c.value);
                     if(c.initial) requireValue(c.annual && ['已完成','已取消'].includes(c.initial.status) && typeof c.initial.note==='string' &&
@@ -215,5 +219,5 @@
     }
     const read = db => transact(db,null,data => data,false);
     const write = (db,owner,cmd,meta={},guard) => transact(db,owner,data => append(data,owner,cmd,meta),true,guard);
-    return {key, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write};
+    return {key, statusLabel:s=>s==='待确认'?'未确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write};
 });
