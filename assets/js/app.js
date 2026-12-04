@@ -9405,12 +9405,17 @@ const app = createApp({
             zone:()=>calendarClock().display.zone,render:m=>renderMarkdown(processMainContent(parseCot(m.content).main,false).text,m.role),
             jobUrl:card=>{
                 const img=card.querySelector('img');
-                if(card.dataset.shellStored && img?.src.startsWith('data:image/'))return img.src;
+                if(card.dataset.shellStored && img?.src.startsWith('data:image/'))return {url:img.src};
                 const task=[...generatedImageTasks.values()].find(t=>t.cards.has(card) && t.job?.status==='done');
-                if(!task || !img?.src)return '';
+                if(!task || !img?.src)return null;
                 const url=new URL(img.src);
-                return url.origin===task.baseUrl && url.pathname.startsWith('/api/jobs/') && url.pathname.endsWith('/content')
-                    || /\.(png|jpe?g|gif|webp|avif)$/i.test(url.pathname) ? img.src : '';
+                const isJobContent=!!task.job.id && url.origin===task.baseUrl &&
+                    url.pathname==='/api/jobs/'+encodeURIComponent(task.job.id)+'/content';
+                const returned=task.job.imageUrl && new URL(task.job.imageUrl,task.baseUrl).href===url.href;
+                if(!isJobContent && !returned)return null;
+                // Only the already completed job's content endpoint may be fetched again.
+                // A custom image URL may generate anew on GET. Read its cached pixels instead.
+                return {url:url.href,canFetch:isJobContent};
             },
             busy:()=>isConversationBusy.value||storyBranchSwitching.value,view:currentView,
             navigate:v=>{currentView.value=v;},goChat:enterResidenceBranch,renderLimit:chatRenderLimit,toast:showToast,

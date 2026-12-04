@@ -118,7 +118,7 @@ export async function capture({rows,index,rowElement,contextElement,render,owner
         if(el.matches('.generated-image-card[data-image-request]')){
             const img=el.querySelector('img'), final=finishedImage(el);
             if(!final)throw Error('生成图片仍在排队或未成功，请等原图出现后再拾取');
-            const ref=await imageRef(final,img,true);
+            const ref=await imageRef(final.url,img,final.canFetch===true);
             generated[await requestKey(el.dataset.imageRequest)]=ref.slice(12);
             const position=el.getBoundingClientRect();
             const ratio=position.width && position.height?'aspect-ratio:'+position.width+'/'+position.height+';':'';
