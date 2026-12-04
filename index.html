@@ -37,6 +37,7 @@
                 + '<link rel="stylesheet" href="assets/css/cottage-atmosphere.css?v=' + stamp + '">');
         })(Date.now());
     </script>
+    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=1">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -547,7 +548,7 @@
 
 
         <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><linearGradient id="an-functional-title-stroke" x1="0%" y1="0%" x2="100%" y2="35%"><stop offset="0%" stop-color="#C58BA9"/><stop offset="58%" stop-color="#FFF7FB"/><stop offset="100%" stop-color="#C4D9E8"/></linearGradient></defs></svg>
-        <floating-navigation :view="currentView.startsWith('cabinet') ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
+        <floating-navigation :view="(currentView.startsWith('cabinet') || currentView==='calendar') ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
         <app-navigation :current-view="currentView" :open="isNavigationOpen"
             :memory-processing="isActiveBatchExtracting"
             :ui-template-running="uiTemplateUpdateStatus.state === 'running'" :user="user"
@@ -560,6 +561,7 @@
 
 
             <residence-spaces v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
+            <calendar-page v-if="currentView==='calendar'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :clock="calendarClock" :database="calendarDatabase" @back="goBackResidence"></calendar-page>
             <keep-alive :key="currentCharacter?.uuid || 'no-character'">
                 <archive-cabinet v-if="currentView==='cabinet' || currentView==='cabinet-source'" :view="currentView" :owner="currentCharacter?.uuid" @back="goBackResidence" @source="currentView='cabinet-source'"></archive-cabinet>
             </keep-alive>
@@ -895,6 +897,15 @@
                                             <div v-if="msg.role === 'assistant' && uiTemplateUpdateStatus.state === 'running' && uiTemplateUpdateStatus.targetMessageId === msg.id && activeUiTemplates.some(t => t.placement === 'top')"
                                                 class="ui-template-message-block ui-template-message-block-top">
                                                 <ui-template-pending></ui-template-pending>
+                                            </div>
+                                            <div v-if="activeStoryBranchId==='main' && msg.role==='assistant' && msg.calendarActions?.length" class="cal-receipts">
+                                                <article v-for="card in msg.calendarActions" :key="card.request" class="cal-receipt">
+                                                    <strong>{{card.label}}</strong><span>{{card.title}}</span>
+                                                    <small>{{card.detail}}</small><small v-if="card.change">记录人 · 祁煜{{card.confirmedBy==='user'?' · 已由你确认':''}}</small>
+                                                    <button v-if="card.pending" type="button" @click="confirmCalendarCard(msg,card)">确认写入日历</button>
+                                                    <button v-if="card.pending" type="button" @click="dismissCalendarCard(msg,card)">略过</button>
+                                                    <button v-if="card.change" type="button" @click="undoCalendarCard(msg,card)">撤销这次修改</button>
+                                                </article>
                                             </div>
                                             <!-- Main Part -->
                                             <template v-if="parseCot(msg.content).main">
@@ -3011,7 +3022,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'couple-calendar', 'calendar-chat', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());
