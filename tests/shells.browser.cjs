@@ -115,7 +115,7 @@ async function main(){
       const plan=await api.preflight(await api.decrypt(file.text,'synthetic-local-only'));
       return {text:file.text,changes:plan.changes.length,counts:file.counts};
     });
-    assert.equal(backup.changes,0);assert.equal(backup.counts.shellImages,1);assert.equal(backup.counts.shells,2);
+    assert.equal(backup.changes,0);assert.equal(backup.counts.shellImages,1);assert.equal(backup.counts.shells,2);assert.equal(backup.counts.calendarItems,1);
     assert.ok(!backup.text.includes('潮水退去'));
     // Only the isolated browser fixture is removed, after the verified encrypted export.
     await page.goto(origin+'/seed');await page.evaluate(async()=>{await new Promise((ok,no)=>{const r=indexedDB.deleteDatabase('RPHubDB');r.onsuccess=ok;r.onerror=no;});});
@@ -123,6 +123,9 @@ async function main(){
     await page.evaluate(async text=>{const api=RPHubFullBackup.create(),pass='synthetic-local-only';const plan=await api.preflight(await api.decrypt(text,pass));await api.restore(plan,pass,{planDigest:plan.planDigest});},backup.text);
     await page.goto(origin+'/index.html');await page.waitForFunction(()=>document.querySelector('#app')?.__vue_app__?._container._vnode.component.proxy.startupChatReady);
     assert.deepEqual(await listed(),before);
+    await go('calendar');await page.getByRole('button',{name:/2026-12-04/}).click();
+    await page.getByText('未确认',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'当日拾贝 · 1 条'}).click();assert.equal(await page.locator('.shell-open').count(),1);
     await openStudy();await page.getByRole('button',{name:/潮水退去的那一天/}).click();await outer.frameLocator('iframe').getByText('一起去海边吧。').waitFor();
     await until(async()=>assert.ok(await outer.locator('img').first().evaluate(i=>i.naturalWidth>0)));assert.equal(posts,initial);
     await page.emulateMedia({reducedMotion:'reduce'});await go('chat');await appEval(page,a=>a.switchStoryBranch('side'));
