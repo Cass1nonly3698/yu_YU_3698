@@ -9,12 +9,13 @@
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILE_BYTES = 180 * 1024 * 1024;
     const PENDING = 'rp_hub_full_backup_pending_v1', LOCK = 'rp-hub-local-data-v1';
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
+    const SHELLS='rp_hub_shells_v1', SHELL_IMAGES='rp_hub_shell_assets_v1';
     const CALENDAR = 'rp_hub_couple_calendar_v1';
     const NOVEL_LIBRARY = 'rp_hub_novel_library';
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
@@ -107,6 +108,8 @@
             else if (key.startsWith('rp_hub_mailbox_v2_')) out.letters += value.length;
             else if (key === 'rp_hub_presets') out.presets = value.length;
             else if (key === 'rp_hub_global_worldinfo') out.worldinfo += value.length;
+            else if(key===SHELLS) out.shells=value.items.length;
+            else if(key===SHELL_IMAGES) out.shellImages=Object.keys(value).length;
             else if (key === CALENDAR) {
                 const undone = new Set(value.changes.filter(c => c.scope === 'undo').map(c => c.target));
                 out.calendarItems = value.changes.filter(c => c.scope === 'create' && !undone.has(c.id)).length;
@@ -131,6 +134,11 @@
         for (const r of snapshot.local) {
             if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !LOCAL.includes(r.key) || locals.has(r.key) || typeof r.value !== 'string') fail('FORMAT', '本地设置格式无效');
             locals.add(r.key);
+        }
+        if(records.has(SHELLS) || records.has(SHELL_IMAGES)){
+            const api=typeof module==='object' && module.exports?require('./shell-store.js'):globalThis.ShoreShells;
+            try { api.validate(records.get(SHELLS),records.get(SHELL_IMAGES)); }
+            catch (_) { fail('FORMAT','拾贝集或原图无法校验，已停止处理'); }
         }
         const chars = records.get('rp_hub_characters') || [];
         if (!Array.isArray(chars)) fail('FORMAT', '角色清单无效');
@@ -230,7 +238,7 @@
                 for (const record of rows) {
                     const key = typeof record.key === 'string' ? logical(record.key) : record.key;
                     // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
-                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR].includes(key) && (rows !== primary || record.key !== key)))
+                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES].includes(key) && (rows !== primary || record.key !== key)))
                         fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
                     merged.set(key, { key, value: record.value });
                 }

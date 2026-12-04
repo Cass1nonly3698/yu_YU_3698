@@ -5,7 +5,7 @@
     try { api = RPHubFullBackup.create(); api.pending(); }
     catch (_) { $('status').hidden = false; $('status').textContent = '浏览器存储不可用，请检查存储权限后重开。未读取或写入新家资料。'; document.querySelectorAll('button,input').forEach(b => { b.disabled = true; }); return; }
     let busy = false, plan = null;
-    const labels = { characters: '角色', branches: '分支', messages: '聊天原文', summaries: '总结及来源', compressed: '二次压缩', vectors: '向量', worldinfo: '世界书', presets: '预设', letters: '小纸条', records: '资料记录', calendarItems: '日历事项', calendarChanges: '日历修改记录', novelBooks: '独立小说', novelChapters: '小说章节' };
+    const labels = { characters: '角色', branches: '分支', messages: '聊天原文', summaries: '总结及来源', compressed: '二次压缩', vectors: '向量', worldinfo: '世界书', presets: '预设', letters: '小纸条', records: '资料记录', shells:'拾贝收藏', shellImages:'拾贝原图', calendarItems: '日历事项', calendarChanges: '日历修改记录', novelBooks: '独立小说', novelChapters: '小说章节' };
     const globalLabels = { characters: '角色卡与附属设定', settings: '模型、凭证与显示设置', presets: '自定义预设与开关', regex: '正则', global_regex: '全局正则',
         worldinfo: '世界书', global_worldinfo: '全局世界书', worldinfo_settings: '世界书设置', global_ui_templates: '全局 UI 模板', active_tools: '工具设置',
         user: '当前用户人设', user_profiles: '用户人设档案', active_profile_id: '当前人设选择', last_active_char: '当前角色选择', memory_settings: '记忆模式与模型设置',
