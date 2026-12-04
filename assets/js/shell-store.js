@@ -38,12 +38,21 @@
             req.onsuccess=()=>ok(req.result ?? (key===catalogKey?empty():{}));req.onerror=()=>no(req.error);});
     }
     function mutate(db,fn,withImages,guard) {
+        const run=()=>transaction(db,fn,withImages,guard);
+        if(!globalThis.navigator?.locks)return run();
+        return navigator.locks.request('rp-hub-local-data-v1',{mode:'shared',ifAvailable:true},lock=>{
+            need(lock,'保险柜正在处理资料，请稍后再试');
+            return run();
+        });
+    }
+    function transaction(db,fn,withImages,guard) {
         return new Promise((ok,no)=>{
             const tx=db.transaction('store','readwrite'),store=tx.objectStore('store');
             const a=store.get(catalogKey),b=withImages?store.get(poolKey):null;
-            let failure,result;
+            let failure,result,applied=false;
             function apply(){
-                if(a.readyState!=='done' || b && b.readyState!=='done')return;
+                if(applied || a.readyState!=='done' || b && b.readyState!=='done')return;
+                applied=true;
                 try{
                     need(!globalThis.RPHubStorage?.writesArePaused?.() && !globalThis.localStorage?.getItem('rp_hub_full_backup_pending_v1'),'恢复期间无法修改拾贝集');
                     need(!guard || guard(),'会话或原文已变化，请重新打开');

@@ -232,6 +232,16 @@
                 });
             } finally { db.close(); }
         }
+        async function verifyShellImages(snapshot){
+            const pool=snapshot.records.find(r=>r.key===SHELL_IMAGES)?.value;
+            if(!pool)return snapshot;
+            for(const [id,image] of Object.entries(pool)){
+                const bytes=new Uint8Array(await env.crypto.subtle.digest('SHA-256',image.bytes));
+                const actual=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
+                if(actual!==id)fail('INTEGRITY','拾贝原图与收藏指纹不一致，已停止处理');
+            }
+            return snapshot;
+        }
         async function capture() {
             const primary = await read(MAIN), legacy = await read(LEGACY), merged = new Map();
             for (const rows of [legacy, primary]) {
@@ -244,7 +254,7 @@
                 }
             }
             const local = LOCAL.flatMap(key => { const value = env.localStorage.getItem(key); return value === null ? [] : [{ key, value }]; });
-            return validate({ schema: 1, records: [...merged.values()].sort((a, b) => a.key.localeCompare(b.key)), local });
+            return verifyShellImages(validate({ schema: 1, records: [...merged.values()].sort((a, b) => a.key.localeCompare(b.key)), local }));
         }
         async function keyFor(password, salt) {
             if (typeof password !== 'string' || password.length < 10 || password.length > 1024) fail('PASSWORD', '密码至少 10 个字符，请妥善保管');
@@ -292,6 +302,7 @@
             const archive = await unseal(text, password, 'backup');
             if (!object(archive) || Object.keys(archive).sort().join(',') !== 'createdAt,data,digest,formatVersion,snapshotId,sourceVersion' || archive.formatVersion !== 1 || typeof archive.snapshotId !== 'string' || !Number.isSafeInteger(archive.createdAt)) fail('FORMAT', '未知备份内容版本');
             validate(archive.data);
+            await verifyShellImages(archive.data);
             if (await fingerprint(archive.data) !== archive.digest) fail('INTEGRITY', '资料完整性校验未通过（CONTENT_DIGEST）');
             return archive;
         }
@@ -334,6 +345,7 @@
             return exclusive(async () => {
                 if (env.localStorage.getItem(PENDING)) fail('PENDING', '请先处理上次未完成的恢复');
                 validate(archive.data);
+                await verifyShellImages(archive.data);
                 if (await fingerprint(archive.data) !== archive.digest) fail('INTEGRITY', '备份已被改动');
                 const before = await capture(), after = merge(before, archive.data), changes = [];
                 for (const type of ['records', 'local']) {
