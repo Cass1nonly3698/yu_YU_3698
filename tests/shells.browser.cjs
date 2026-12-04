@@ -95,7 +95,8 @@ async function main(){
     await appEval(page,async a=>{await CoupleCalendar.write(a.calendarDatabase(),'char-a',{scope:'create',value:{title:'选一张相框',date:'2026-12-04',timing:'时间待定',category:'家庭事项',status:'待确认'}},{by:'user'});});
     await go('calendar');await page.getByRole('button',{name:/2026-12-04/}).click();
     await page.getByText('未确认',{exact:true}).waitFor();await page.getByRole('button',{name:'当日拾贝 · 1 条'}).waitFor();await png('04-日历与当日拾贝');
-    await page.getByRole('button',{name:'当日拾贝 · 1 条'}).click();assert.equal(await page.locator('.shell-open').count(),1);
+    await page.getByRole('button',{name:'当日拾贝 · 1 条'}).click();
+    await page.locator('.shell-open').first().waitFor();assert.equal(await page.locator('.shell-open').count(),1);
     for(const width of [320,390,430]){
       await page.setViewportSize({width,height:844});assert.ok(await page.locator('.shell-page').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     }
@@ -125,7 +126,8 @@ async function main(){
     assert.deepEqual(await listed(),before);
     await go('calendar');await page.getByRole('button',{name:/2026-12-04/}).click();
     await page.getByText('未确认',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'当日拾贝 · 1 条'}).click();assert.equal(await page.locator('.shell-open').count(),1);
+    await page.getByRole('button',{name:'当日拾贝 · 1 条'}).click();
+    await page.locator('.shell-open').first().waitFor();assert.equal(await page.locator('.shell-open').count(),1);
     await openStudy();await page.getByRole('button',{name:/潮水退去的那一天/}).click();await outer.frameLocator('iframe').getByText('一起去海边吧。').waitFor();
     await until(async()=>assert.ok(await outer.locator('img').first().evaluate(i=>i.naturalWidth>0)));assert.equal(posts,initial);
     await page.emulateMedia({reducedMotion:'reduce'});await go('chat');await appEval(page,a=>a.switchStoryBranch('side'));
