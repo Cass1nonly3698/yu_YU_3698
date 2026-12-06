@@ -38,7 +38,7 @@
         })(Date.now());
     </script>
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
-    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=2">
+    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=3">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -676,9 +676,17 @@
                 <!-- Only the two approved chat header controls remain here. -->
                 <div class="cottage-header absolute top-0 left-0 right-0 z-10 pointer-events-none"><div class="relative h-12 flex items-center justify-between px-4 pointer-events-auto"><button @click="toggleNavigation" class="app-nav-trigger an-chat-menu" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel" v-html="residenceIcon('menu')"></button></div></div>
 
-                <div v-if="currentStoryBranch && activeStoryBranchId !== 'main'" class="an-branch-scope an-branch-dock" role="region" aria-label="平行世界导航"><button type="button" class="an-worlds-return" @click="currentView='worlds'">返回平行世界列表</button><span class="an-branch-name">平行世界 · {{ currentStoryBranch.name }}</span><button type="button" class="an-branch-main" @click="enterResidenceBranch('main')">回到主线</button></div>
-
-                <nav v-if="shellReturn || locationOrigin" class="location-nav" aria-label="原文定位导航"><button v-if="shellReturn" @click="returnToShells">‹ 返回拾贝集</button><button v-if="locationOrigin" @click="returnLocationWorld">‹ 返回原聊天世界 · {{storyBranches.find(w=>w.id===locationOrigin)?.name}}</button></nav>
+                <nav v-if="(currentStoryBranch && activeStoryBranchId !== 'main') || shellReturn || locationOrigin"
+                    class="an-branch-scope an-branch-dock" :aria-label="activeStoryBranchId !== 'main' ? '平行世界导航' : '原文定位导航'">
+                    <template v-if="currentStoryBranch && activeStoryBranchId !== 'main'">
+                        <button type="button" class="an-worlds-return" @click="currentView='worlds'">返回平行世界列表</button>
+                        <span class="an-branch-name">平行世界 · {{ currentStoryBranch.name }}</span>
+                        <button type="button" class="an-branch-main" @click="enterResidenceBranch('main')">回到主线</button>
+                    </template>
+                    <button v-if="shellReturn" type="button" class="an-worlds-return an-source-return" @click="returnToShells">返回拾贝集</button>
+                    <button v-if="locationOrigin" type="button" class="an-branch-main an-source-return"
+                        :aria-label="'返回原聊天世界 · '+storyBranches.find(w=>w.id===locationOrigin)?.name" @click="returnLocationWorld">返回原聊天世界</button>
+                </nav>
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
@@ -1184,7 +1192,7 @@
                                 <div id="chat-quick-panel" @click.stop @keydown.esc.stop="showChatModelSelector = false" role="dialog" aria-label="快捷面板" class="an-quick-panel">
                                     <header class="sheet-heading"><h2>快捷面板</h2><button type="button" @click="showChatModelSelector=false" class="icon-button" aria-label="关闭快捷面板" v-html="residenceIcon('close')"></button></header>
                                     <div class="sheet-scroll"><div class="model-slots"><button v-for="(slot,slotIndex) in chatModelSlots" :key="slot.mode" type="button" class="model-slot" @click="selectChatModelSlot(slot)" :disabled="!slot.model" :aria-pressed="modelMode===slot.mode && !!slot.model" :title="slot.model"><span class="model-copy"><small>槽位 {{slotIndex+1}}</small><span class="model-name">{{slot.model || '未配置'}}</span></span><span class="an-slot-check" v-html="residenceIcon('check')"></span></button></div>
-                                    <div v-if="activeStoryBranchId==='main'" class="world-reference"><button v-if="!referenceOpen" type="button" :disabled="!canReference || isConversationBusy" @click="openReferences">引用番外</button><small v-if="!canReference">请先开启记忆与跨线召回</small><template v-if="referenceOpen">
+                                    <div v-if="activeStoryBranchId==='main'" class="world-reference"><button v-if="!referenceOpen" type="button" :disabled="!canReference || isConversationBusy" @click="openReferences">引用番外</button><small v-if="!canReference">请到机密室「记忆与来源」开启记忆与跨线召回</small><template v-if="referenceOpen"><strong class="reference-picker-title">引用番外</strong>
                                         <p v-if="referenceHint" role="status">{{referenceHint}}</p><template v-if="referenceOptions.length"><select v-model="referenceId" aria-label="选择番外"><option v-for="w in referenceOptions" :value="w.id" :key="w.id">{{w.name}}</option></select>
                                         <select v-model="referenceMode" aria-label="引用方式"><option value="once">仅本轮引用</option><option value="ongoing">持续引用</option></select><button type="button" @click="applyReference">使用引用</button></template></template></div>
                                     <label class="range-field"><span class="range-label">推理强度<output>{{reasoningEffortLabel}}</output></span><input v-model.number="reasoningEffortSlider" type="range" min="0" max="5" step="1" aria-label="推理强度"></label>
@@ -1195,11 +1203,16 @@
                         </transition>
                         <div v-if="referenceChoice && canReference" class="reference-chip"><span>{{referenceChoice.mode==='once'?'仅本轮引用':'持续引用'}} · {{referenceChoice.name}}</span><button type="button" :disabled="isConversationBusy" @click="clearReference">解除引用</button></div>
                         <button v-if="awayFromBottom && !showChatModelSelector" type="button" class="chat-latest" @click="jumpLatest" title="回到最新消息" aria-label="回到最新消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></button>
-                        <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
-                            @blur="handleChatInputBlur" enterkeyhint="enter"
-                            :placeholder="'输入消息...'"
-                            class="island-input chat-input-scrollbar"
-                            rows="1" ref="inputBox"></textarea>
+                        <div class="chat-draft-row">
+                            <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
+                                @blur="handleChatInputBlur" enterkeyhint="enter"
+                                :placeholder="'输入消息...'"
+                                class="island-input chat-input-scrollbar"
+                                rows="1" ref="inputBox"></textarea>
+                            <button v-if="activeStoryBranchId==='main' && !referenceChoice && !showChatModelSelector" type="button"
+                                class="reference-entry" :disabled="isConversationBusy" aria-haspopup="dialog" aria-controls="chat-quick-panel"
+                                @click="showChatModelSelector=true;openReferences()">引用番外</button>
+                        </div>
                         <div class="island-toolbar">
                             <div class="flex items-center gap-0.5">
                                 <!-- Send Image Button -->

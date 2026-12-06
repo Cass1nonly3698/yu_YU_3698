@@ -100,6 +100,7 @@ export default {
             <button v-for="d in cells" :key="d" :aria-label="d+(marked.has(d)?' 有安排':'')+(counts.has(d)?' 有拾贝':'')" :aria-pressed="d===selected" :class="{outside:!d.startsWith(month),today:d===today}" @click="pick(d)">{{Number(d.slice(-2))}}<i v-if="marked.has(d)||counts.has(d)"></i></button></div>
           <div class="cal-line"><h2 class="cal-day-heading">{{Number(selected.slice(5,7))}}月{{Number(selected.slice(-2))}}日的记录</h2><button class="cal-action" :disabled="!owner" @click="create">＋ 新增约定</button></div>
           <button v-if="counts.get(selected)" class="cal-record-link" @click="$emit('shells',selected)">当日拾贝 · {{counts.get(selected)}} 条</button>
+          <p v-else class="cal-empty">当日拾贝 · 0 条</p>
           <p v-if="!owner">请先选择主线角色。</p>
           <template v-for="(items,i) in [dated,undated]" :key="i"><h2 v-if="i" class="cal-day-heading">日期待定</h2>
             <p v-if="!items.length" class="cal-empty">{{i?'暂无待定日期的约定':'当日暂无安排'}}</p>

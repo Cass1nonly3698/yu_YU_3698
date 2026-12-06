@@ -46,7 +46,7 @@ html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(-
 html[data-app-theme="dark"] .family-calendar .app-topbar :is(h1,.an-back) {color:var(--cal-ink)}
 html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;color:#e0ebf3;border-color:#496170}
 .family-calendar .cal-day-heading{display:inline-block;background:var(--cal-heading-bg,#e9f1f6);color:#354f61;padding:.32em .7em;border-radius:8px}
-.family-calendar .cal-item strong::before,.family-calendar .cal-record-link::before{content:"•";margin-right:.65em;color:currentColor}
+.family-calendar .cal-record-link::before{content:"•";margin-right:.65em;color:currentColor}
 .family-calendar .cal-record-link{display:block;background:transparent;color:inherit;text-align:left;padding:.5em .8em;min-height:44px}
 .family-calendar .cal-recent{position:sticky;bottom:0;padding:8px 12px;background:var(--surface,#faf5f8);border-radius:10px;color:#523547}
 .family-calendar .cal-recent button,.family-calendar .cal-cancel{min-height:44px;text-decoration:underline}
@@ -56,10 +56,14 @@ html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;col
 [data-app-theme=dark] .family-calendar .cal-day-heading{color:#e8f1f6}
 
 .family-calendar .cal-empty::before{content:'•';margin-right:.65em}
-.location-nav,.reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
-.location-nav button,.reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
-.location-nav{flex:none;margin-top:52px}
-.an-branch-active .location-nav{margin-top:0}
+.reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
+.reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
+.an-root .an-branch-active .an-branch-dock>.an-source-return{grid-row:3}
+.chat-draft-row{display:flex;align-items:flex-start}
+.chat-draft-row .island-input{flex:1;min-width:0}
+.chat-draft-row .reference-entry{flex:none;align-self:center;margin-right:4px;padding:0 8px;min-height:44px;font:inherit;font-size:13px;color:var(--an-berry-ink,#412331)}
+.reference-entry:focus-visible{outline:2px solid currentColor;outline-offset:-2px;border-radius:8px}
+.an-root .an-quick-open .chat-draft-row{filter:blur(5px)}
 .reference-chip span{min-width:0;overflow-wrap:anywhere}
 .world-reference select{max-width:100%;width:100%;min-height:44px;padding:0 .5rem;border:1px solid #c4d9e8;border-radius:10px;color:inherit;background:var(--c-surface,#fff)}
 .world-reference{padding:.4rem 0}

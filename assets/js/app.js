@@ -174,7 +174,7 @@ const app = createApp({
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=joint-1')),
-        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=joint-1')),
+        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=joint-2')),
         ArchiveCabinet: Vue.defineAsyncComponent({
             loader: () => import('./archive-cabinet.js?v=joint-1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
