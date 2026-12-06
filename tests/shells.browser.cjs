@@ -91,6 +91,14 @@ async function main(){
     await openStudy();await until(async()=>assert.equal(await page.locator('.shell-open').count(),2));
     await page.locator('.shell-notice').waitFor({state:'hidden'});await page.locator('.toast-item').last().waitFor({state:'hidden'});await png('03-拾贝集与来源');
     await page.getByLabel('来源').selectOption('side');assert.equal(await page.locator('.shell-open').count(),1);
+    await page.locator('.shell-open').click();
+    await page.locator('.shell-page .page-scroll').evaluate(e=>e.scrollTop=e.scrollHeight);
+    await page.getByRole('button',{name:'定位原文'}).click();
+    await page.getByRole('button',{name:/返回拾贝集/}).click();
+    await page.locator('.shell-page').waitFor();assert.equal(await page.getByLabel('来源').inputValue(),'side');
+    assert.equal(await page.locator('.shell-open').getAttribute('aria-expanded'),'true');
+    await page.waitForFunction(()=>document.querySelector('.shell-page .page-scroll').scrollTop>0);
+    proof.push('支线原文返回拾贝：保留筛选、展开状态和非零滚动位置');
     proof.push('HTML卡片及本地图像离线显示、改标题、编辑后定位、同ID不同世界分别保存与筛选');
     await appEval(page,async a=>{await CoupleCalendar.write(a.calendarDatabase(),'char-a',{scope:'create',value:{title:'选一张相框',date:'2026-12-04',timing:'时间待定',category:'家庭事项',status:'待确认'}},{by:'user'});});
     await go('calendar');await page.getByRole('button',{name:/2026-12-04/}).click();

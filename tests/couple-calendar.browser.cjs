@@ -42,12 +42,13 @@ async function main(){
   await page.getByLabel('修改范围').selectOption('future');
   assert.equal(await page.getByLabel('备注').inputValue(),'我们一起定下的日子');
   await page.getByRole('button',{name:'取消编辑'}).click();
-  await page.getByRole('button',{name:/修改记录/}).click();
-  assert.match(await page.locator('.cal-change').first().innerText(),/仅本次/);
-  await page.locator('.cal-change').filter({hasText:'新增 · 相遇纪念日'}).getByRole('button').click();
-  await page.getByRole('alert').filter({hasText:/后续/}).waitFor();
-  await page.getByRole('alert').scrollIntoViewIfNeeded();
-  await png('03-修改记录与撤销冲突');
+  assert.equal(await page.locator('.cal-history,.cal-change').count(),0);
+  await page.getByRole('button',{name:/相遇纪念日/}).click();
+  await page.getByRole('button',{name:'取消本次约定'}).click();
+  await page.getByText('已取消本次约定',{exact:false}).first().waitFor();
+  assert.equal(await page.locator('.cal-item').filter({hasText:'相遇纪念日'}).count(),0);
+  await page.getByRole('button',{name:'撤销',exact:true}).click();
+  await page.getByRole('button',{name:/相遇纪念日/}).waitFor();
   for(const w of [320,390,430]){
    await page.setViewportSize({width:w,height:844});
    assert.equal(await page.locator('.family-calendar').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
@@ -64,7 +65,7 @@ async function main(){
   await page.getByRole('button',{name:'返回上一页'}).click();await page.getByRole('button',{name:'打开夫妻日历'}).waitFor();
   pass.push('书房入口、手工新增、待定日期、年度编辑与确认范围、撤销冲突、320/390/430px');
   await page.reload();await page.waitForFunction(()=>document.querySelector('#app')?.__vue_app__?._container._vnode.component.proxy.startupChatReady);
-  assert.equal((await rows()).length,5);
+  assert.equal((await rows()).length,7);
   let pending=null,received=null,serial=0;
   const api='https://calendar-model.invalid';
   await context.route(api+'/**',async route=>{

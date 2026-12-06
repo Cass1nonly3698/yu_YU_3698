@@ -45,3 +45,30 @@ html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(-
 .family-calendar .cal-change .cal-alert {margin:8px 0}
 html[data-app-theme="dark"] .family-calendar .app-topbar :is(h1,.an-back) {color:var(--cal-ink)}
 html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;color:#e0ebf3;border-color:#496170}
+.family-calendar .cal-day-heading{display:inline-block;background:var(--cal-heading-bg,#e9f1f6);color:#354f61;padding:.32em .7em;border-radius:8px}
+.family-calendar .cal-item strong::before,.family-calendar .cal-record-link::before{content:"•";margin-right:.65em;color:currentColor}
+.family-calendar .cal-record-link{display:block;background:transparent;color:inherit;text-align:left;padding:.5em .8em;min-height:44px}
+.family-calendar .cal-recent{position:sticky;bottom:0;padding:8px 12px;background:var(--surface,#faf5f8);border-radius:10px;color:#523547}
+.family-calendar .cal-recent button,.family-calendar .cal-cancel{min-height:44px;text-decoration:underline}
+
+
+[data-app-theme=dark] .family-calendar{--cal-heading-bg:#354650}
+[data-app-theme=dark] .family-calendar .cal-day-heading{color:#e8f1f6}
+
+.family-calendar .cal-empty::before{content:'•';margin-right:.65em}
+.location-nav,.reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
+.location-nav button,.reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
+.location-nav{flex:none;margin-top:52px}
+.an-branch-active .location-nav{margin-top:0}
+.reference-chip span{min-width:0;overflow-wrap:anywhere}
+.world-reference select{max-width:100%;width:100%;min-height:44px;padding:0 .5rem;border:1px solid #c4d9e8;border-radius:10px;color:inherit;background:var(--c-surface,#fff)}
+.world-reference{padding:.4rem 0}
+
+.chat-end-marker{display:block;height:1px;margin:0!important;pointer-events:none}
+.input-island .chat-latest{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);width:44px;height:44px;display:grid;place-items:center;background:transparent;color:#74445f;z-index:3}
+.chat-latest::before{content:'';position:absolute;width:32px;height:32px;border-radius:50%;background:#faf2f6;border:1px solid #dabccc;box-shadow:0 1px 3px #41233120}
+.chat-latest svg{position:relative;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.input-island .chat-latest{bottom:calc(100% + var(--preview-rise,0px));color:var(--room-accent,#9C5B7D)}
+.cottage-message-scroll{clip-path:inset(0 0 var(--latest-gutter,0px) 0)}
+[data-app-theme="dark"] .chat-latest{color:#f0dce6}
+[data-app-theme="dark"] .chat-latest::before{background:#493643;border-color:#8a6b7e}

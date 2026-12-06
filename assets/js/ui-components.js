@@ -107,7 +107,7 @@
     const stack=ref([]);let restoring=false;
     const scrollables=()=>[...document.querySelectorAll('.app-main .management-view,.app-main .page-scroll,.app-main .cottage-message-scroll')].filter(e=>e.getClientRects().length);
     const capture=view=>({view,disclosures:view==='secret'?[...document.querySelectorAll('.app-main .settings-details')].filter(e=>e.getClientRects().length).map(e=>e.open):[],scroll:scrollables().map(e=>({kind:e.classList.contains('cottage-message-scroll')?'chat':e.classList.contains('page-scroll')?'space':'function',top:e.scrollTop,left:e.scrollLeft})),
-      ...(view==='chat'?{character:ctx.character()?.uuid,branch:ctx.branch(),draft:ctx.draft()}:{} )});
+      ...(view==='chat'?{character:ctx.character()?.uuid,branch:ctx.branch(),limit:ctx.renderLimit?.(),draft:ctx.draft()}:{} )});
     const restoreScroll=async snapshot=>{await nextTick();[...document.querySelectorAll('.app-main .settings-details')].filter(e=>e.getClientRects().length).forEach((e,i)=>{if(typeof snapshot.disclosures?.[i]==='boolean')e.open=snapshot.disclosures[i];});await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
       for(const state of snapshot.scroll||[]){const e=scrollables().find(el=>(el.classList.contains('cottage-message-scroll')?'chat':el.classList.contains('page-scroll')?'space':'function')===state.kind);if(e){e.scrollTop=state.top;e.scrollLeft=state.left;}}
     };
@@ -118,9 +118,27 @@
       try{
         if(snapshot.view==='chat'&&snapshot.character===ctx.character()?.uuid){
           if(snapshot.branch&&snapshot.branch!==ctx.branch()){await ctx.switchBranch(snapshot.branch);if(snapshot.branch!==ctx.branch()){stack.value.push(snapshot);return;}}
-          ctx.setDraft(snapshot.draft||'');
+          if(!ctx.hasLocationDraft?.(snapshot.branch))ctx.setDraft(snapshot.draft||'');
         }
         ctx.view.value=snapshot.view;await restoreScroll(snapshot);
+      }finally{restoring=false;}
+    };
+    const savedChatPosition=(owner,branch)=>{
+      const visited=stack.value.findLast(item=>item.view==='chat' && item.character===owner && item.branch===branch);
+      const row=visited?.scroll?.find(s=>s.kind==='chat');
+      return row && visited.limit ? {top:row.top,limit:visited.limit} : null;
+    };
+    const returnToShellList=async()=>{
+      if(ctx.view.value!=='chat')return;
+      const index=stack.value.findLastIndex(s=>s.view==='shells');
+      const snapshot=index>=0?stack.value[index]:null;
+      restoring=true;
+      try{
+        if(snapshot)stack.value=stack.value.slice(0,index);
+        const previousChat=stack.value.findLast(s=>s.view==='chat' && s.character===ctx.character()?.uuid && s.branch===ctx.branch());
+        if(previousChat)previousChat.draft=ctx.draft();
+        ctx.view.value='shells';await nextTick();
+        if(snapshot)await restoreScroll(snapshot);
       }finally{restoring=false;}
     };
     const resumeCurrentChat=async()=>{
@@ -143,7 +161,7 @@
     };
     onMounted(()=>{window.addEventListener('an-residence-back',back);watch(ctx.ready,ready=>{if(ready)resume();},{immediate:true});});
     onBeforeUnmount(()=>window.removeEventListener('an-residence-back',back));
-    return {back,resumeCurrentChat,prepareReturn,depth:computed(()=>stack.value.length)};
+    return {back,savedChatPosition,returnToShellList,resumeCurrentChat,prepareReturn,depth:computed(()=>stack.value.length)};
   };
   const FloatingNavigation={
     props:{view:String,position:Object,blocked:Boolean},emits:['open','move'],
@@ -1333,7 +1351,7 @@
 
     const MemoryCitationModal = {
         props: { items: { type: Array, default: () => [] } },
-        emits: ['close'],
+        emits: ['close','locate-chat'],
         template: `
             <modal-shell :show="items.length > 0" close-on-backdrop @close="$emit('close')"
                 overlay-class="z-[70] p-4" panel-class="compact-modal-panel memory-cite-panel">
@@ -1360,6 +1378,7 @@
                                         <summary>查看来源原文及前后文</summary>
                                         <p>{{ item.original }}</p>
                                     </details>
+                                    <button v-if="item.position" class="sheet-action" @click="$emit('locate-chat',item.position)">在来源聊天中定位原文</button>
                                 </template>
                             </article>
                         </div>

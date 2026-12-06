@@ -219,5 +219,5 @@
     }
     const read = db => transact(db,null,data => data,false);
     const write = (db,owner,cmd,meta={},guard) => transact(db,owner,data => append(data,owner,cmd,meta),true,guard);
-    return {key, statusLabel:s=>s==='待确认'?'未确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write};
+    return {key, statusLabel:s=>s==='待确认'?'未确认':s==='已约定'?'已确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write};
 });

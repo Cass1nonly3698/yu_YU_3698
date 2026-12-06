@@ -110,15 +110,15 @@ function counts(messages,tools) {
     }
     return {local:Math.ceil(local),provider:Math.ceil(provider)};
 }
-function sources(messages) {
+function sources(messages, question) {
     const items=[];
     for(const m of messages){
         if(m.role==='tool'){
             const parsed=JSON.parse(m.content);
-            if(parsed.source==='user_input' && parsed.平行世界资料) items.push({slot:'read_user_input',bound:parsed.text.includes(QUESTION),quotes:parsed.平行世界资料});
+            if(parsed.source==='user_input' && parsed.平行世界资料) items.push({slot:'read_user_input',bound:parsed.text.includes(question),quotes:parsed.平行世界资料});
         } else if(m.role==='user'){
             for(const p of Array.isArray(m.content)?m.content:[{text:m.content}])
-                for(const line of (p.text || '').split('\n'))if(line.startsWith('{"平行世界资料":'))items.push({slot:'user',bound:(typeof m.content==='string'?m.content:m.content.map(x=>x.text||'').join(' ')).includes(QUESTION),quotes:JSON.parse(line).平行世界资料});
+                for(const line of (p.text || '').split('\n'))if(line.startsWith('{"平行世界资料":'))items.push({slot:'user',bound:(typeof m.content==='string'?m.content:m.content.map(x=>x.text||'').join(' ')).includes(question),quotes:JSON.parse(line).平行世界资料});
         }
     }
     assert.ok(items.length<=1,'evidence repeated in request');
@@ -209,13 +209,15 @@ async function scenario(name,opts) {
             const url=new URL(route.request().url());
             if(url.pathname.endsWith('/models')) {
                 const meta=opts.limit?{[opts.total?'context_length':'inputTokenLimit']:opts.limit}:{};
-                return route.fulfill({json:{data:[{id:model,...meta}]}});
+                const data=[{id:model,...meta}];
+                if(opts.switchModels)data.push({id:model+'-next',...meta},{id:model+'-small',inputTokenLimit:65000});
+                return route.fulfill({json:{data}});
             }
             if(!url.pathname.endsWith('/chat/completions'))return route.fulfill({json:{}});
             try {
                 const body=route.request().postDataJSON();
-                assert.equal(body.model,model,'unexpected summary/embedding request');
-                const source=sources(body.messages), countsOnWire=counts(body.messages,body.tools);
+                assert.ok(body.model===model || (opts.switchModels && body.model===model+'-next'),'unexpected model on the wire');
+                const source=sources(body.messages,query), countsOnWire=counts(body.messages,body.tools);
                 const prose=source.quotes.filter(q=>!q.类型.includes('仅作背景'));
                 const briefs=source.quotes.filter(q=>q.类型.includes('仅作背景'));
                 if(source.quotes.length){
@@ -276,7 +278,20 @@ async function scenario(name,opts) {
             };
         });
         let started=Date.now();
-        const query=opts.missing?'你还记得《没有登记的合成支线》那个故事吗？':QUESTION;
+        if(opts.pick){
+            await appEval(page,async(a,mode)=>{await a.openReferences();a.referenceId='side';a.referenceMode=mode;a.applyReference();},opts.pick);
+            assert.equal(await appEval(page,a=>a.referenceChoice?.id),'side');
+        }
+        if(opts.removeSelected)await page.evaluate(async()=>{
+            const db=RPHubStorage.getMainDb();
+            await new Promise((resolve,reject)=>{
+                const tx=db.transaction('store','readwrite'), store=tx.objectStore('store');
+                const key='rp_hub_branches_char-a',req=store.get(key);
+                req.onsuccess=()=>{const value=req.result;value.branches=value.branches.filter(b=>b.id!=='side');store.put(value,key);};
+                tx.oncomplete=resolve;tx.onerror=reject;
+            });
+        });
+        let query=opts.pick?'那枚铜哨是怎样用的？':opts.missing?'你还记得《没有登记的合成支线》那个故事吗？':QUESTION;
         const sending=appEval(page,async(a,q)=>{a.userInput=q;await a.sendMessage();},query);
         if(opts.cancelStream){
             await page.waitForFunction(()=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.chatHistory.at(-1)?.content.includes('已写出的合成片段'));
@@ -423,6 +438,40 @@ async function scenario(name,opts) {
                 ...(opts.multiGrep?{grepReceipt:sent[i]?.grepCounts}:{} )})),
             resumedMemoryCount:opts.configureAfterHold?fixture.records.find(row=>row.key==='rp_hub_classic_memories_char-a').value.length:undefined,
             visibleSourceGroups:state.groups.length||undefined,cumulativeExtra:[...totals.values()]};
+        if(opts.pick==='once' && !opts.localOnly)assert.equal(await appEval(page,a=>a.referenceChoice),null);
+        if(opts.switchModels){
+            await appEval(page,a=>a.openMessageCitations(a.chatHistory.at(-1)));
+            await page.getByRole('button',{name:'在来源聊天中定位原文'}).first().click();
+            await page.getByRole('button',{name:/返回原聊天世界/}).waitFor();
+            assert.equal(await appEval(page,a=>a.activeStoryBranchId),'side');
+            await page.getByRole('button',{name:/返回原聊天世界/}).click();
+            await page.waitForFunction(()=>document.querySelector('#app').__vue_app__._container._vnode.component.proxy.activeStoryBranchId==='main');
+            async function choose(slot,suffix){
+                await appEval(page,(a,v)=>{
+                    a.settings[v.slot+'Model']=v.id;
+                    a.selectChatModelSlot({mode:v.slot,model:v.id});
+                },{slot,id:model+suffix});
+                assert.equal(await appEval(page,a=>a.referenceChoice?.id),'side');
+            }
+            async function sendAgain(text){
+                query=text;
+                await appEval(page,async(a,q)=>{a.userInput=q;await a.sendMessage();},text);
+            }
+            await choose('balanced','-next');
+            await sendAgain('接下来他做了什么？');
+            assert.equal(calls.at(-1).bodyChars,corpus.length);
+            await choose('fast','-small');
+            const before=calls.length;
+            await sendAgain('把那一段讲给我听。');
+            assert.equal(calls.length,before);
+            assert.equal(await appEval(page,a=>a.worldRecallNotice.status),'capacity_insufficient');
+            await choose('balanced','-next');
+            await appEval(page,a=>{a.clearReference();a.dismissWorldRecallNotice();});
+            await sendAgain('晚饭吃青菜还是豆腐？');
+            assert.equal(calls.length,before+1);
+            assert.equal(calls.at(-1).bodyChars,0);
+            assert.deepEqual(modelViolations,[]);
+        }
         results.push(metrics);
         console.log('PASS',name,calls.map(c=>c.bodyChars).join('/'),attempted.status||'');
     }finally{await browser.close();}
@@ -430,6 +479,10 @@ async function scenario(name,opts) {
 
 (async()=>{
     const cases=[
+        ['picked_continuous_switch',{pick:'ongoing',switchModels:true,limit:200000,expected:'full'}],
+        ['picked_once_grep',{pick:'once',regen:true,limit:200000,rounds:2,stream:true,expected:'full'}],
+        ['picked_removed',{pick:'ongoing',removeSelected:true,limit:200000,localOnly:true,expected:'zero',status:'source_invalid'}],
+        ['picked_ongoing_small',{pick:'ongoing',limit:65000,localOnly:true,expected:'zero',status:'capacity_insufficient'}],
         ['protected_control',{off:true}],
         ['large_gemini_four_grep',{limit:200000,rounds:4,stream:true,realHits:true,expected:'full'}],
         ['large_retry_regenerate',{limit:200000,rounds:1,stream:false,emptyRetry:true,regen:true,expected:'full'}],
