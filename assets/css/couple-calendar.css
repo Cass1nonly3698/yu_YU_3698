@@ -23,8 +23,7 @@
 .family-calendar .cal-item, .family-calendar .cal-change, .family-calendar .cal-form {background:var(--cal-card);border:1px solid var(--cal-line);border-radius:16px;padding:12px;margin:6px 0}
 .family-calendar .cal-item {display:grid;grid-template-columns:1fr auto;gap:5px 8px;width:100%;text-align:left;overflow-wrap:anywhere}
 .family-calendar .cal-item small, .family-calendar .cal-change small {display:block;grid-column:1/-1}
-.family-calendar .cal-item span, .family-calendar .cal-item small, .family-calendar .cal-form small, .family-calendar .cal-empty, .family-calendar .cal-change small {font-size:.84rem}
-.family-calendar .cal-empty {padding:7px 0}
+.family-calendar .cal-item span, .family-calendar .cal-item small, .family-calendar .cal-form small, .family-calendar .cal-change small {font-size:.84rem}
 .family-calendar .cal-history {margin-top:14px}
 .family-calendar .cal-change p {white-space:pre-wrap;overflow-wrap:anywhere}
 .family-calendar .cal-change button {text-decoration:underline}
@@ -46,8 +45,14 @@ html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(-
 html[data-app-theme="dark"] .family-calendar .app-topbar :is(h1,.an-back) {color:var(--cal-ink)}
 html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;color:#e0ebf3;border-color:#496170}
 .family-calendar .cal-day-heading{display:inline-block;background:var(--cal-heading-bg,#e9f1f6);color:#354f61;padding:.32em .7em;border-radius:8px}
-.family-calendar .cal-record-link::before{content:"•";margin-right:.65em;color:currentColor}
-.family-calendar .cal-record-link{display:block;background:transparent;color:inherit;text-align:left;padding:.5em .8em;min-height:44px}
+.family-calendar :is(.cal-record-link,.cal-empty){
+    display:grid;grid-template-columns:1ch minmax(0,1fr);column-gap:.65em;align-items:baseline;
+    width:100%;margin:0;padding:8px 12px;border:0;background:transparent;
+    font-family:inherit;font-size:.875rem;font-weight:400;line-height:1.6;letter-spacing:normal;
+    color:var(--cal-ink);text-align:start;
+}
+.family-calendar :is(.cal-record-link,.cal-empty)::before{content:"•";text-align:center;color:inherit}
+.family-calendar button.cal-record-link{min-height:44px;align-content:center}
 .family-calendar .cal-recent{position:sticky;bottom:0;padding:8px 12px;background:var(--surface,#faf5f8);border-radius:10px;color:#523547}
 .family-calendar .cal-recent button,.family-calendar .cal-cancel{min-height:44px;text-decoration:underline}
 
@@ -55,7 +60,6 @@ html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;col
 [data-app-theme=dark] .family-calendar{--cal-heading-bg:#354650}
 [data-app-theme=dark] .family-calendar .cal-day-heading{color:#e8f1f6}
 
-.family-calendar .cal-empty::before{content:'•';margin-right:.65em}
 .reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
 .reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
 .an-root .an-branch-active .an-branch-dock>.an-source-return{grid-row:3}
