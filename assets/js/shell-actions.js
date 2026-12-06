@@ -1,7 +1,12 @@
 (function(){
     const {ref,shallowRef,computed,watch,onMounted,onBeforeUnmount,nextTick}=Vue;
-    window.useShoreShells=function({owner,world,history,branchNames,user,character,ready,db,zone,render,jobUrl,busy,view,navigate,goChat,renderLimit,toast,loadWorld,hasDraft}){
+    window.useShoreShells=function({owner,world,history,branchNames,user,character,ready,db,zone,render,jobUrl,busy,view,navigate,backToList,goChat,renderLimit,toast,loadWorld,hasDraft}){
         const S=window.ShoreShells, items=shallowRef([]),working=ref(false),flash=ref(''),notice=ref(''),removed=shallowRef(null),date=ref(''),calendarDay=ref('');
+        const returnSource=ref(null),shellVisit=ref(0);
+        const shellReturn=computed(()=>returnSource.value?.world===world.value && returnSource.value?.owner===owner.value && view.value==='chat');
+        watch(view,v=>{if(v!=='chat')returnSource.value=null;});
+        watch([owner,world],()=>{returnSource.value=null;});
+        function returnToShells(){if(shellReturn.value){returnSource.value=null;backToList();}}
         let generation=0,timer,flashTimer,channel;
         const module=()=>import('./shell-snapshot.js?v=1');
         async function refresh(){const n=++generation;
@@ -88,7 +93,7 @@
             await S.rename(db(),item.id,item.owner,item.title,title,()=>owner.value===item.owner);
             await changed();
         }catch(e){toast(e.message,'warning');}}
-        function open(day=''){date.value=day;calendarDay.value=day;navigate('shells');}
+        function open(day=''){shellVisit.value++; date.value=day;calendarDay.value=day;navigate('shells');}
         async function locate(item){
             try{
                 const who=owner.value,scope=world.value,valid=()=>who===owner.value && view.value==='shells' && !busy();
@@ -96,18 +101,19 @@
                 if(!branchNames.value.some(b=>b.id===item.world))throw Error('原世界已不存在，无法定位原文');
                 const snap=await module(),rows=scope===item.world?history.value:await loadWorld(item.world);
                 if(!Array.isArray(rows)||await snap.locate(item,rows)<0)throw Error('原消息已不存在或无法唯一核对，无法定位原文');
-                if(scope!==item.world && hasDraft())throw Error('当前聊天有未发送的草稿，请保留或发送后再跨世界定位');
+                if(scope!==item.world && hasDraft())throw Error('图片正在读取，请稍后再定位');
                 if(!valid() || world.value!==scope)return;
-                await goChat(item.world);
+                if(!await goChat(item.world))return;
                 if(owner.value!==who || world.value!==item.world)return;
                 const at=await snap.locate(item,history.value);if(at<0)throw Error('原消息已变化，无法定位原文');
                 renderLimit.value=Math.max(renderLimit.value,history.value.length-at);
                 await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
                 const el=document.querySelector('[data-chat-index="'+at+'"]');if(!el)throw Error('原消息暂时无法显示');
+                returnSource.value={owner:who,world:item.world,from:scope};
                 el.scrollIntoView({block:'center',behavior:'instant'});el.classList.add('shell-location');setTimeout(()=>el.classList.remove('shell-location'),1600);
             }catch(e){toast(e.message,'warning');}
         }
-        return {shellItems:items,shellFlash:flash,shellNotice:notice,shellUndo:removed,shellDate:date,shellCalendarDay:calendarDay,
+        return {shellVisit,shellReturn,returnToShells,shellItems:items,shellFlash:flash,shellNotice:notice,shellUndo:removed,shellDate:date,shellCalendarDay:calendarDay,
             shellStatus:status,toggleShell:toggle,removeShell:drop,undoShell:restore,renameShell:rename,openShells:open,locateShell:locate};
     };
 })();

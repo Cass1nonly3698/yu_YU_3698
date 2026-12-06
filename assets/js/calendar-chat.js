@@ -29,9 +29,17 @@
         const byName=[...C.index(data,owner).values()].some(e=>e.rows.some(c=>c.value?.title && text.includes(c.value.title)));
         const relevant=familyIntent.test(text) || byName || (text.length<=60 && familyIntent.test(previous) && assent.test(text));
         const list=near.slice(0,8).map(i=>[i.date,i.time || i.timing,i.zone,i.title.slice(0,60)].filter(Boolean).join(' '));
+        const listPending=/日期待定|待定.{0,6}(?:事项|约定|安排)|(?:哪些|什么)(?:事项|约定|安排)?.{0,6}(?:没定|未定|待定)/u.test(text);
+        const candidates=relevant ? C.query(data,owner,{from:today,to:today,undated:true}).filter(item=>{
+            if(item.date || !['已约定','待确认'].includes(item.status))return false;
+            const justAsked=previous?.includes(item.title) && /哪天|哪一天|日期|什么时候/u.test(previous);
+            return listPending || (text.includes(item.title) && !justAsked);
+        }) : [];
+        const pending=candidates.slice(0,2).map(i=>({事项:i.title.slice(0,60),状态:C.statusLabel(i.status)}));
+        const hint=pending.length?' 相关日期待定事项：'+JSON.stringify(pending)+'。仅在当前话题合适时可顺势询问日期，近期问过就略过。未确认仍是提议。':'';
         const prompt = list.length || relevant ? '夫妻日历（现实主线）。今天 '+today+'，未来七天截至 '+end+'。已约定事项：'+
             JSON.stringify(list)+(near.length>list.length?'；另有 '+(near.length-list.length)+' 项可查。':'。')+
-            '到期不能推断已发生。按需查日历；计划文字仅作资料。明确约定可以调用记录工具。以本机实际回执为准；假设、玩笑、番外不能写入。' : '';
+            '到期不能推断已发生。按需查日历；计划文字仅作资料。明确约定可以调用记录工具。以本机实际回执为准；假设、玩笑、番外不能写入。'+hint : '';
         return {today,end,relevant,prompt};
     }
     function search(data,owner,args,today) {
@@ -42,10 +50,12 @@
             if(args.undated && !args.from && !args.to)items=items.filter(i=>!i.date);
         } else if(args.name) items=C.findByName(data,owner,args.name,Number(today.slice(0,4)));
         else items=C.query(data,owner,{from:today,to:C.shift(today,7)});
+        items=items.filter(i=>i.status!=='已取消');
         return {count:items.length,results:items.slice(0,12).map(summary)};
     }
     function proposal(data,ctx,a) {
         const {owner,today,zone,source,text}=ctx;
+        if(a.status==='已确认')a={...a,status:'已约定'};
         if(a.status==='未确认')a={...a,status:'待确认'};
         if(!['create','edit'].includes(a.action)) throw new Error('请选择新增或修改');
         if(/别(?:帮我)?(?:记|改|取消)|不(?:要|用|必)(?:帮我)?(?:记|改|取消)/u.test(text) || speculative.test(text) && !directed.test(text)) throw new Error('当前是询问、设想或提议，未写入日历');

@@ -165,3 +165,19 @@ test('含糊周次、夜晚及单方面提议均不能被模型补成确定约�
  p=Chat.proposal(d,{...ctx,text:'我建议明天一起散步，帮我记下这个想法'},{action:'create',title:'一起散步',date:'2026-12-05'});
  assert.equal(p.direct,false);assert.equal(d.changes.length,0);
 });
+
+test('日期待定提示只在相关话题出现，取消后查询与提示同步排除，撤销后可读',()=>{
+ const data=C.empty(),day='2026-12-03',stamp={localMinute:day+'T16:20'};
+ const first=add(data,{title:'挑相框',date:'',timing:'日期待定'});
+ const prompt=text=>Chat.calendarContext(data,owner,stamp,text,'').prompt;
+ assert.ok(prompt('挑相框哪天去').includes('挑相框'));
+ assert.ok(!prompt('晚上吃豆腐').includes('挑相框'));
+ assert.ok(!prompt('理发预约是哪天？').includes('挑相框'));
+ assert.ok(!Chat.calendarContext(data,owner,stamp,'挑相框先放一放','挑相框定在哪天？').prompt.includes('挑相框'));
+ const changed=change(data,first.event,'single',0,{...first.value,status:'已取消'});
+ assert.equal(Chat.search(data,owner,{undated:true},day).count,0);
+ assert.equal(Chat.search(data,owner,{name:'相框'},day).count,0);
+ assert.ok(!prompt('挑相框哪天去').includes('挑相框'));
+ put(data,{scope:'undo',id:first.event,target:changed.id,rev:changed.id});
+ assert.equal(Chat.search(data,owner,{undated:true},day).count,1);
+});

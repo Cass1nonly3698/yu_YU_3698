@@ -326,14 +326,24 @@ function wholeWorld(docs,terms,query,budget) {
     const withBrief=[...complete,...paired.values()].sort(plotOrder);
     return fits(withBrief,budget,true)?withBrief:complete;
 }
-export async function select({owner,query,embedding,signal,budget,namedIntent=false,localTexts=[],previousTopic='',assessment}) {
-    if ((!namedIntent && !intent(query)) || veto.test(query)) return [];
+export async function selectableWorlds(owner, signal) {
+    const result=[];
+    for(const world of await catalogue(owner)) {
+        if(world.id==='main'||!world.boundary)continue;
+        const {cut,rows}=await readWorldSource(owner,world.id,signal);
+        if(cut!==null && cut<rows.length)result.push({id:world.id,name:world.name});
+    }
+    return result;
+}
+export async function select({owner,query,selectedWorld,embedding,signal,budget,namedIntent=false,localTexts=[],previousTopic='',assessment}) {
+    if (!selectedWorld && ((!namedIntent && !intent(query)) || veto.test(query))) return [];
     const registered=(await catalogue(owner)).filter(w=>w.id!=='main');
-    const identified=registered.filter(w=>refersToName(query,w));
+    const identified=registered.filter(w=>selectedWorld ? w.id===selectedWorld : refersToName(query,w));
     if(assessment) {
         assessment.worldId=identified.length===1?identified[0].id:null;
         assessment.status=identified.length>1?'ambiguous':identified.length===1 && !identified[0].boundary?'source_invalid':'not_found';
     }
+    if(selectedWorld && !identified.length){if(assessment){assessment.worldId=selectedWorld;assessment.status='source_invalid';}return [];}
     if(identified.length>1)return [];
     const worlds=registered.filter(w=>w.boundary);
     const mentioned=identified.filter(w=>w.boundary);
@@ -341,7 +351,7 @@ export async function select({owner,query,embedding,signal,budget,namedIntent=fa
     if(!budget.fragments || !budget.tokens || budget.total<=estimateTokens(contextRule))return [];
     if (mentioned.length>1 || (namedIntent && !mentioned.length)) return [];
     const title=query.match(/[《「【]([^》」】]+)[》」】]/u)?.[1];
-    if (title && !mentioned.some(w=>fold(w.name)===fold(title))) return [];
+    if (!selectedWorld && title && !mentioned.some(w=>fold(w.name)===fold(title))) return [];
     if (!mentioned.length) {
         const namedPrefix=query.match(/(?:^|记得|想起|关于|说说|讲讲)([\p{Script=Han}A-Za-z0-9]{1,16}?)(?:的)?(?:番外|支线)/u);
         if (namedPrefix) {

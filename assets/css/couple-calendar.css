@@ -23,8 +23,7 @@
 .family-calendar .cal-item, .family-calendar .cal-change, .family-calendar .cal-form {background:var(--cal-card);border:1px solid var(--cal-line);border-radius:16px;padding:12px;margin:6px 0}
 .family-calendar .cal-item {display:grid;grid-template-columns:1fr auto;gap:5px 8px;width:100%;text-align:left;overflow-wrap:anywhere}
 .family-calendar .cal-item small, .family-calendar .cal-change small {display:block;grid-column:1/-1}
-.family-calendar .cal-item span, .family-calendar .cal-item small, .family-calendar .cal-form small, .family-calendar .cal-empty, .family-calendar .cal-change small {font-size:.84rem}
-.family-calendar .cal-empty {padding:7px 0}
+.family-calendar .cal-item span, .family-calendar .cal-item small, .family-calendar .cal-form small, .family-calendar .cal-change small {font-size:.84rem}
 .family-calendar .cal-history {margin-top:14px}
 .family-calendar .cal-change p {white-space:pre-wrap;overflow-wrap:anywhere}
 .family-calendar .cal-change button {text-decoration:underline}
@@ -45,3 +44,39 @@ html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(-
 .family-calendar .cal-change .cal-alert {margin:8px 0}
 html[data-app-theme="dark"] .family-calendar .app-topbar :is(h1,.an-back) {color:var(--cal-ink)}
 html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;color:#e0ebf3;border-color:#496170}
+.family-calendar .cal-day-heading{display:inline-block;background:var(--cal-heading-bg,#e9f1f6);color:#354f61;padding:.32em .7em;border-radius:8px}
+.family-calendar :is(.cal-record-link,.cal-empty){
+    display:grid;grid-template-columns:1ch minmax(0,1fr);column-gap:.65em;align-items:baseline;
+    width:100%;margin:0;padding:8px 12px;border:0;background:transparent;
+    font-family:inherit;font-size:.875rem;font-weight:400;line-height:1.6;letter-spacing:normal;
+    color:var(--cal-ink);text-align:start;
+}
+.family-calendar :is(.cal-record-link,.cal-empty)::before{content:"•";text-align:center;color:inherit}
+.family-calendar button.cal-record-link{min-height:44px;align-content:center}
+.family-calendar .cal-recent{position:sticky;bottom:0;padding:8px 12px;background:var(--surface,#faf5f8);border-radius:10px;color:#523547}
+.family-calendar .cal-recent button,.family-calendar .cal-cancel{min-height:44px;text-decoration:underline}
+
+
+[data-app-theme=dark] .family-calendar{--cal-heading-bg:#354650}
+[data-app-theme=dark] .family-calendar .cal-day-heading{color:#e8f1f6}
+
+.reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
+.reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
+.an-root .an-branch-active .an-branch-dock>.an-source-return{grid-row:3}
+.chat-draft-row{display:flex;align-items:flex-start}
+.chat-draft-row .island-input{flex:1;min-width:0}
+.chat-draft-row .reference-entry{flex:none;align-self:center;margin-right:4px;padding:0 8px;min-height:44px;font:inherit;font-size:13px;color:var(--an-berry-ink,#412331)}
+.reference-entry:focus-visible{outline:2px solid currentColor;outline-offset:-2px;border-radius:8px}
+.an-root .an-quick-open .chat-draft-row{filter:blur(5px)}
+.reference-chip span{min-width:0;overflow-wrap:anywhere}
+.world-reference select{max-width:100%;width:100%;min-height:44px;padding:0 .5rem;border:1px solid #c4d9e8;border-radius:10px;color:inherit;background:var(--c-surface,#fff)}
+.world-reference{padding:.4rem 0}
+
+.chat-end-marker{display:block;height:1px;margin:0!important;pointer-events:none}
+.input-island .chat-latest{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);width:44px;height:44px;display:grid;place-items:center;background:transparent;color:#74445f;z-index:3}
+.chat-latest::before{content:'';position:absolute;width:32px;height:32px;border-radius:50%;background:#faf2f6;border:1px solid #dabccc;box-shadow:0 1px 3px #41233120}
+.chat-latest svg{position:relative;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.input-island .chat-latest{bottom:calc(100% + var(--preview-rise,0px));color:var(--room-accent,#9C5B7D)}
+.cottage-message-scroll{clip-path:inset(0 0 var(--latest-gutter,0px) 0)}
+[data-app-theme="dark"] .chat-latest{color:#f0dce6}
+[data-app-theme="dark"] .chat-latest::before{background:#493643;border-color:#8a6b7e}

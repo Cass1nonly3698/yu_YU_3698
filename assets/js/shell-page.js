@@ -5,6 +5,8 @@ export default {
     emits:['back','rename','remove','locate','reset-date'],
     setup(props,{emit}){
         const scope=ref(props.date?'main':'*'),opened=ref(''),title=ref(''),editing=ref(false),docs=ref([]),error=ref('');
+        const scroller=ref(null);let scrollTop=0;
+        Vue.onActivated(async()=>{await Vue.nextTick();if(scroller.value)scroller.value.scrollTop=scrollTop;});
         const worlds=computed(()=>[...new Map(props.items.filter(i=>i.world!=='main').map(i=>[i.world,i.worldName])).entries()]);
         const list=computed(()=>props.items.filter(i=>(!props.date || i.world==='main' && i.reply.day===props.date) &&
             (scope.value==='*'||i.world===scope.value)).slice().sort((a,b)=>b.savedAt-a.savedAt||b.id.localeCompare(a.id)));
@@ -32,12 +34,12 @@ export default {
         watch(opened,clearObservers,{flush:'sync'});
         watch(list,()=>{if(!list.value.some(i=>i.id===opened.value))opened.value='';});
         onBeforeUnmount(()=>{serial++;clearObservers();});
-        return {scope,opened,editing,title,docs,worlds,list,error,open,fit,
+        return {scroller,rememberScroll:e=>{if(e.target.isConnected)scrollTop=e.target.scrollTop;},scope,opened,editing,title,docs,worlds,list,error,open,fit,
             label:i=>i.title||i.summary.slice(0,26)||'对话收藏',
             save:i=>{emit('rename',i,title.value);editing.value=false;}};
     },
     template:`<section class="an-residence-page study shell-page"><header class="app-topbar"><button class="icon-button" aria-label="返回上一页" @click="$emit('back')">‹</button><h1>拾贝集</h1><span></span></header>
-    <main class="page-scroll"><div class="shell-filter"><label>来源 <select v-model="scope" :disabled="!!date"><option value="*">全部世界</option><option value="main">主线</option><option v-for="[id,name] in worlds" :value="id" :key="id">{{name}}</option></select></label>
+    <main class="page-scroll" ref="scroller" @scroll="rememberScroll"><div class="shell-filter"><label>来源 <select v-model="scope" :disabled="!!date"><option value="*">全部世界</option><option value="main">主线</option><option v-for="[id,name] in worlds" :value="id" :key="id">{{name}}</option></select></label>
     <button v-if="date" @click="$emit('reset-date');scope='*'">{{date}} ×</button></div>
     <p v-if="!list.length" class="shell-empty">海浪会带走沙上的足迹，但总有一些瞬间，值得拾起。</p>
     <article v-for="item in list" :key="item.id" class="shell-card"><button class="shell-open" @click="open(item)" :aria-expanded="opened===item.id"><span>{{item.world==='main'?'主线':'平行世界 · '+item.worldName}}</span><small>{{item.reply.day||'原消息日期未记录'}}</small><strong>{{label(item)}}</strong><p>{{item.summary}}</p></button>

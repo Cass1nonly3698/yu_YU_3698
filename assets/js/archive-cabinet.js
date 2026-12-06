@@ -8,7 +8,7 @@ const HitText = {
 
 export default {
     name:'ArchiveCabinet', components:{HitText},
-    props:{owner:String, view:String}, emits:['back','source'],
+    props:{owner:String, view:String}, emits:['back','source','locate-chat'],
     setup(props,{emit}) {
         const query=ref(''), scope=ref('main'), branches=shallowRef([]), results=shallowRef([]);
         const selection=ref('unique'), unknown=shallowRef([]), shared=ref(false), historyPage=ref(0);
@@ -197,6 +197,7 @@ export default {
             <span class="archive-location">{{detail.page+1}} / {{detail.pages}}</span>
             <button v-if="detail.page+1<detail.pages" :disabled="morePending" @click="moveHistory(1)">下一页</button>
           </div>
+          <button v-if="selected.source.kind==='chat' && selected.anchor" class="cal-record-link" @click="$emit('locate-chat',{result:selected})">在{{selected.source.label}}中定位原文</button>
           <div v-if="detail.more" class="archive-pager"><button :disabled="morePending" @click="readSource(true)">展开更多上下文</button></div>
         </template>
       </div>

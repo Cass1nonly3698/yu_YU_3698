@@ -173,10 +173,10 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
-        ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=1')),
-        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=1')),
+        ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=joint-1')),
+        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=joint-2')),
         ArchiveCabinet: Vue.defineAsyncComponent({
-            loader: () => import('./archive-cabinet.js?v=1.1'),
+            loader: () => import('./archive-cabinet.js?v=joint-1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
         }),
         FloatingNavigation: window.RPHubResidence.FloatingNavigation,
@@ -3023,6 +3023,7 @@ const app = createApp({
         };
 
         const handleChatScroll = () => {
+            measureChatEnd();
             const container = chatContainer.value;
             if (!container || hiddenChatMessageCount.value <= 0) return;
             if (container.scrollTop > 160) {
@@ -4634,7 +4635,34 @@ const app = createApp({
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
-        const loadWorldRecall = () => import('./world-recall.js?v=4');
+        const loadWorldRecall = () => import('./world-recall.js?v=5');
+        const referenceChoice=ref(null), referenceOptions=ref([]), referenceMode=ref('once'), referenceId=ref(''), referenceOpen=ref(false), referenceHint=ref('');
+        const canReference=computed(()=>activeStoryBranchId.value==='main' && memorySettings.enabled && memorySettings.worldRecall===true && !!currentCharacter.value);
+        const turnReferences=new WeakMap();
+        let pickerVersion=0;
+        function clearReference(){referenceChoice.value=null;}
+        watch([()=>currentCharacter.value?.uuid,()=>memorySettings.enabled,()=>memorySettings.worldRecall],clearReference,{flush:'sync'});
+        watch(canReference,()=>{pickerVersion++;referenceOpen.value=false;},{flush:'sync'});
+        async function openReferences(){
+            if(!canReference.value || isConversationBusy.value)return;
+            const epoch=++pickerVersion, owner=currentCharacter.value.uuid;
+            referenceOpen.value=true;referenceOptions.value=[];referenceHint.value='正在核对剧情起点…';
+            referenceId.value='';referenceMode.value=referenceChoice.value?.mode || 'once';
+            try{
+                const worlds=await (await loadWorldRecall()).selectableWorlds(owner);
+                if(epoch!==pickerVersion)return;
+                referenceOptions.value=worlds;
+                referenceId.value=worlds.find(w=>w.id===referenceChoice.value?.id)?.id || worlds[0]?.id || '';
+                referenceHint.value=worlds.length?'':'暂无可引用的番外，请先设置本世界剧情起点并记录独有剧情。';
+            }catch{if(epoch===pickerVersion)referenceHint.value='暂时无法核对来源，请重新打开。';}
+        }
+        function applyReference(){
+            const world=referenceOptions.value.find(w=>w.id===referenceId.value);
+            if(!world || !canReference.value || isConversationBusy.value)return;
+            referenceChoice.value={...world,mode:referenceMode.value,owner:currentCharacter.value.uuid};
+            referenceOpen.value=false;showChatModelSelector.value=false;
+        }
+        watch(showChatModelSelector,on=>{if(!on){referenceOpen.value=false;pickerVersion++;}});
         const worldRecallAvailable = true; // A compatibility rollback keeps attribution readers and disables new recall.
         const worldDiscussionNote = '主线对话曾提及独立平行世界，剧情细节须按需核验原世界。';
         const localWorldDiscussionText = message => {
@@ -4678,11 +4706,12 @@ const app = createApp({
             // This state belongs to one user action, including its native-tool continuations.
             // The assistant bubble records only evidence for visible output.
             const recallTurn = options.recallTurn || { owner:generationCharacterId, branch:requestBranch, user:latestUserMessage,
+                reference:allowWorldRecall() ? (referenceChoice.value || turnReferences.get(latestUserMessage)) : null,
                 enabled:allowWorldRecall(), picks:[], assessment:{status:'not_found'}, grepIds:new Set() };
             if(recallTurn.discussion && (recallTurn.owner!==generationCharacterId || recallTurn.branch!==requestBranch
                 || recallTurn.user!==latestUserMessage))return;
             let calendarTurn;
-            let worldApi, liveWorldPicks = [], worldDiscussion = !!recallTurn.discussion;
+            let worldApi, liveWorldPicks = [], worldDiscussion = !!(recallTurn.discussion || recallTurn.reference);
             let measurement, pendingReceipt, capacity, stopRecallGuard, assemblyStart = performance.now();
             let requestTools = !proactive && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
 
@@ -5205,10 +5234,15 @@ const app = createApp({
                         const named=worldApi.namesWorld(userQuery,storyBranches.value);
                         const previous=chatHistory.value[latestUserIndex-1];
                         const follow=!named && previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery);
-                        worldDiscussion=worldApi.explicitWorld(userQuery) || named || !!follow ||
+                        worldDiscussion=!!recallTurn.reference || worldApi.explicitWorld(userQuery) || named || !!follow ||
                             (worldApi.intent(userQuery) && /[《「【]/u.test(userQuery));
                         try {
-                            if(follow) {
+                            if(recallTurn.reference){
+                                const choice=recallTurn.reference;
+                                recallTurn.picks=await worldApi.select({owner:generationCharacterId,query:userQuery,
+                                    selectedWorld:choice.id,namedIntent:true,assessment:recallTurn.assessment,signal:requestSignal,
+                                    embedding:existingQueryEmbedding,budget:worldApi.storyBudget(userQuery,true)});
+                            } else if(follow) {
                                 const refs=previous.worldRecallSourceGroups?.at(-1)?.sources || previous.worldRecallSources || [];
                                 recallTurn.assessment.worldId=refs[0]?.world;
                                 recallTurn.picks=await worldApi.continueRecall(refs,generationCharacterId,requestSignal,
@@ -5400,6 +5434,7 @@ const app = createApp({
                         if(!worldApi || !capacity?.current() || !allowWorldRecall())hold('source_invalid');
                         const room=capacity.room(timed,tools);
                         if(recallTurn.assessment.status==='source_invalid')hold('source_invalid',room);
+                        if(recallTurn.reference && !recallTurn.picks.length)hold(recallTurn.assessment.status,room);
                         if(!recallTurn.picks.length) {
                             const status=recallTurn.assessment.status;
                             const note=worldApi.followup(userQuery)?
@@ -5430,6 +5465,10 @@ const app = createApp({
                     onDispatch: !worldDiscussion || !recallTurn.enabled ? undefined : () => {
                         if(!pendingReceipt)return;
                         if(!allowWorldRecall() || !capacity?.current())throw createAbortReason();
+                        if(recallTurn.reference){
+                            if(recallTurn.reference.mode==='once')turnReferences.set(latestUserMessage,recallTurn.reference);
+                            if(referenceChoice.value===recallTurn.reference && referenceChoice.value.mode==='once')clearReference();
+                        }
                         pendingReceipt.sent=true;
                         recordWorldReceipt(pendingReceipt);
                     },
@@ -8145,8 +8184,9 @@ const app = createApp({
             const char = currentCharacter.value;
             const target = storyBranches.value.find(branch => branch.id === branchId);
             if (!char?.uuid || !target || branchId === activeStoryBranchId.value || storyBranchSwitching.value) return;
-            clearPendingChatImages();
-            clearPendingCardInteraction();
+            const from=activeStoryBranchId.value;
+            const preserve=options.location || locationDrafts.has(from) || locationDrafts.has(branchId);
+            if(preserve && pendingChatImageReadCount.value){showToast('图片正在读取，请稍后再切换','warning');return;}
             storyBranchSwitching.value = true;
             try {
                 if (!await saveCurrentStoryBranchState()) return;
@@ -8157,6 +8197,13 @@ const app = createApp({
                 ]);
 
                 _isApplyingCharacterScopedData = true;
+                if(preserve)locationDrafts.set(from,{text:userInput.value,images:pendingChatImages.value.slice(),card:pendingCardInteraction.value});
+                clearPendingChatImages();clearPendingCardInteraction();
+                if(preserve){
+                    const draft=locationDrafts.get(branchId);
+                    userInput.value=draft?.text || '';pendingChatImages.value=draft?.images || [];pendingCardInteraction.value=draft?.card || '';
+                }
+                locationOrigin.value=null;
                 activeStoryBranchId.value = branchId;
                 resetChatRenderWindow();
                 chatHistory.value = loadedChatHistory;
@@ -9292,7 +9339,7 @@ const app = createApp({
                     if (!originals.has(sourceKey)) originals.set(sourceKey,await api.resolve(ref,owner));
                     const live=originals.get(sourceKey);
                     const original=live.texts.map((text,i)=>live.labels[i]+'：'+text).join('\n\n');
-                    const item={no:'world-'+items.length,turnLabel:label+' · '+live.name,summary:original};
+                    const item={no:'world-'+items.length,turnLabel:label+' · '+live.name,position:{ref},summary:original};
                     if (exact) {
                         const excerpt=api.readSpan(ref,live);
                         if (!excerpt) throw Error('来源区间已失效');
@@ -9314,6 +9361,7 @@ const app = createApp({
                 if (!memory) return { no, missing: true };
                 return {
                     no,
+                    position:memory.sourceAssistantIds?.length ? {owner:currentCharacter.value?.uuid,branch:activeStoryBranchId.value,id:memory.sourceAssistantIds[0]} : null,
                     turnLabel: `第 ${memoryCitationLabels.value.get(no)} 轮`,
                     summary: memory.summary
                 };
@@ -9373,6 +9421,107 @@ const app = createApp({
         const residenceSelected = ref('main');
         const residenceParent = ref('main');
         const residenceSelectedName = computed(() => storyBranches.value.find(b => b.id === residenceSelected.value)?.name || '平行世界');
+        const awayFromBottom=ref(false), locationOrigin=ref(null);
+        function measureChatEnd(){
+            const e=chatContainer.value;
+            awayFromBottom.value=!!e && e.clientHeight>0 && e.scrollHeight-e.clientHeight-e.scrollTop>4;
+        }
+        async function jumpLatest(){
+            await nextTick();
+            const e=chatContainer.value;
+            if(e){e.scrollTop=e.scrollHeight;measureChatEnd();}
+        }
+        // Reserve the visible strip above the composer without changing the scroll range.
+        // Measuring real previews also covers a wrapped draft, images and the mobile keyboard.
+        function layoutLatest(){
+            const list=chatContainer.value;
+            const composer=inputBox.value?.closest('.input-island');
+            if(!list || !composer)return;
+            if(!awayFromBottom.value || showChatModelSelector.value){
+                list.style.removeProperty('--latest-gutter');
+                return;
+            }
+            const top=composer.getBoundingClientRect().top;
+            const previewTop=Array.from(composer.querySelectorAll('[data-composer-preview]'))
+                .reduce((min,el)=>Math.min(min,top+el.offsetTop),top);
+            composer.style.setProperty('--preview-rise',Math.ceil(top-previewTop)+'px');
+            list.style.setProperty('--latest-gutter',Math.max(0,Math.ceil(list.getBoundingClientRect().bottom-previewTop)+44)+'px');
+        }
+        watch([awayFromBottom,showChatModelSelector,pendingCardInteraction,()=>pendingChatImages.value.length],layoutLatest,{flush:'post'});
+        watch(chatContainer,(e,prev,cleanup)=>{
+            if(!e){awayFromBottom.value=false;return;}
+            const resize=new ResizeObserver(()=>{measureChatEnd();layoutLatest();});
+            const composer=inputBox.value?.closest('.input-island');
+            if(composer)resize.observe(composer);
+            resize.observe(e);
+            const end=e.querySelector('.chat-end-marker');
+            if(end){
+                const observer=new IntersectionObserver(measureChatEnd,{root:e});
+                observer.observe(end);cleanup(()=>{observer.disconnect();resize.disconnect();});
+            }else cleanup(()=>resize.disconnect());
+            measureChatEnd();
+        },{flush:'post'});
+        const locationDrafts=new Map();
+        let originScroll=null;
+        watch(()=>currentCharacter.value?.uuid,()=>{locationDrafts.clear();locationOrigin.value=null;});
+        watch(currentView,v=>{if(v!=='chat')locationOrigin.value=null;});
+        async function enterLocationWorld(id){
+            const from=activeStoryBranchId.value,owner=currentCharacter.value?.uuid;
+            if(isConversationBusy.value || storyBranchSwitching.value || pendingChatImageReadCount.value){
+                showToast('请等待当前操作结束','warning');return false;
+            }
+            if(!storyBranches.value.some(w=>w.id===id)){showToast('来源世界已失效','warning');return false;}
+            const scroll=from!==id && currentView.value==='chat' && chatContainer.value
+                ? {top:chatContainer.value.scrollTop,limit:chatRenderLimit.value} : residenceNavigation.savedChatPosition(owner,from);
+            if(from!==id)await switchStoryBranch(id,{location:true});
+            if(owner!==currentCharacter.value?.uuid || activeStoryBranchId.value!==id)return false;
+            currentView.value='chat';await nextTick();
+            if(from!==id){locationOrigin.value=from;originScroll=scroll;}
+            return true;
+        }
+        async function locateOriginalChat(position){
+            const owner=currentCharacter.value?.uuid;
+            const branch=position.result?.source.branch || position.ref?.world || position.branch;
+            if(!owner || owner!==(position.result?.source.owner || position.ref?.owner || position.owner))return;
+            try{
+                let index,anchor;
+                const archive=await import('./archive-search.js?v=1.1');
+                if(position.ref){
+                    const live=await (await loadWorldRecall()).resolve(position.ref,owner);
+                    const slot=position.ref.range?.anchor ?? live.positions.length-1;
+                    index=live.positions[slot];anchor=position.ref.anchors[slot];
+                }else if(position.result){
+                    const detail=await archive.locate(position.result,'',undefined,0);
+                    index=detail.lines.find(line=>line.focus)?.index;anchor=position.result.anchor;
+                }
+                if(owner!==currentCharacter.value?.uuid || !await enterLocationWorld(branch))return;
+                const rows=chatHistory.value;
+                if(anchor){
+                    if(!rows[index] || archive.worldMessageAnchor(rows,index).signature!==anchor.signature)throw Error();
+                }else{
+                    index=rows.findIndex(row=>row.id===position.id);
+                    if(index<0 || rows.findLastIndex(row=>row.id===position.id)!==index)throw Error();
+                }
+                closeMemoryCitation();
+                chatRenderLimit.value=Math.max(chatRenderLimit.value,rows.length-index);
+                await nextTick();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                if(owner!==currentCharacter.value?.uuid || branch!==activeStoryBranchId.value)return;
+                const target=chatContainer.value?.querySelector('[data-chat-index="'+index+'"]');
+                if(!target)throw Error();
+                target.scrollIntoView({block:'center',behavior:'instant'});
+                measureChatEnd();
+            }catch{showToast('原文已变化或暂时无法定位','warning');}
+        }
+        async function returnLocationWorld(){
+            const id=locationOrigin.value;
+            const scroll=originScroll;
+            if(!id || !await enterLocationWorld(id))return;
+            locationOrigin.value=null;originScroll=null;
+            if(scroll){
+                chatRenderLimit.value=scroll.limit;await nextTick();
+                if(chatContainer.value && activeStoryBranchId.value===id)chatContainer.value.scrollTop=scroll.top;
+            }
+        }
         const enterResidenceBranch = async id => {
             if (isConversationBusy.value) return;
             if(id===activeStoryBranchId.value && await residenceNavigation.resumeCurrentChat())return;
@@ -9418,14 +9567,14 @@ const app = createApp({
                 return {url:url.href,canFetch:isJobContent};
             },
             busy:()=>isConversationBusy.value||storyBranchSwitching.value,view:currentView,
-            navigate:v=>{currentView.value=v;},goChat:enterResidenceBranch,renderLimit:chatRenderLimit,toast:showToast,
+            navigate:v=>{currentView.value=v;},backToList:()=>residenceNavigation.returnToShellList(),goChat:enterLocationWorld,renderLimit:chatRenderLimit,toast:showToast,
             loadWorld:id=>loadStoredChatHistory(currentCharacter.value,null,getStoryBranchScopeId(currentCharacter.value.uuid,id)),
-            hasDraft:()=>!!(userInput.value.trim()||pendingChatImages.value.length)
+            hasDraft:()=>pendingChatImageReadCount.value>0
         });
         const residenceNavigation = window.RPHubResidence.useNavigation({
             view:currentView,ready:startupChatReady,character:()=>currentCharacter.value,branch:()=>activeStoryBranchId.value,
             revision:residenceRevision,renderLimit:()=>chatRenderLimit.value,
-            draft:()=>userInput.value,setDraft:value=>{userInput.value=value;},switchBranch:switchStoryBranch
+            hasLocationDraft:id=>locationDrafts.has(id),draft:()=>userInput.value,setDraft:value=>{userInput.value=value;},switchBranch:switchStoryBranch
         });
         // A BFCache return reloads through the existing recovery gate. Give that reload the normal
         // one-use return token without touching a suspended page or restarting its opening on visibility.
@@ -9463,7 +9612,7 @@ const app = createApp({
             ...shells,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
-            navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
+            awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
             residenceIcon: window.RPHubResidence.icon,
             proactiveSettings, proactiveOfferVisible, confirmProactiveMessage,
             showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, openMailbox, activeStoryBranchId,
@@ -9525,6 +9674,7 @@ const app = createApp({
             }),
             displayedClassicMemories,
             memoryStats, memoryCitationNos, memoryCitationItems, openMessageCitations, hasWorldCitation, closeMemoryCitation, worldRecallAvailable, openMemoryCitation, messageMemoryCitationNos, showMemoryCitation,
+            referenceChoice, referenceOptions, referenceMode, referenceId, referenceOpen, referenceHint, canReference, openReferences, applyReference, clearReference,
             worldRecallReceipts, worldRecallNotice, dismissWorldRecallNotice, openRecallCapacitySettings,
             clearAllMemories: () => {
                 confirmAction('确定要清空所有总结记忆及其向量吗？两个模式共享这些记忆，此操作无法撤销。', async () => {
