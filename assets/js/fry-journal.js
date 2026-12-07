@@ -6,7 +6,14 @@
     'use strict';
     const key='rp_hub_fry_journal_v1',mediaKey='rp_hub_fry_keepsakes_v1';
     const empty=()=>({version:1,books:[]}), emptyMedia=()=>({items:[],pool:{}});
-    const phrases=['今天也是软乎乎的一小条 ♡','一串泡泡，送给今天的你 ♡','慢慢游，慢慢长大 ♡','今天的小尾巴也轻轻摇呀 ♡'];
+    const phrases=[
+        '今天也是软乎乎的一小条 ♡','小小一条，大大可爱','今日份小鱼正在长大','胖了一点，可爱多了','小尾巴摇呀摇',
+        '今天的泡泡也圆滚滚','慢慢长大的小珍珠','被爱包围的小鱼苗','小鱼窝里有好多好梦','今天也有认真做一条好小鱼',
+        '今天也在努力胖乎乎','小鱼不大，福气很大','咕噜咕噜，长大一点点','今日营业：可爱与吐泡泡','小尾巴有自己的小快乐',
+        '世界很大，先在爹地妈咪怀里长大','不着急呀，小鱼有小鱼的时间','今天也被爱得圆滚滚','小胖鱼找妈妈','小胖鱼找爸爸',
+        '小胖鱼找教父','小胖鱼今天不想起床','小胖鱼抱紧了阿贝贝','小胖鱼正在咕噜咕噜','小胖鱼今天也有好好长大',
+        '小胖鱼的肚肚圆又圆','小胖鱼想要亲亲','小胖鱼是全家的小宝贝','小鱼有点困，泡泡替我说晚安','本鱼今日含爱量超标'
+    ];
     const metrics=['weight','length'], attributes=['tint','nest','toy'];
     const defaults={weight:null,length:null,tint:'待确认',nest:'待确认',toy:'发光小海螺'};
     function need(ok,msg){if(!ok)throw Error(msg);}
@@ -18,7 +25,11 @@
     const dayNo=d=>Math.floor(Date.parse(d+'T12:00:00Z')/86400000);
     function hash(text){let h=2166136261;for(const c of text)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0;}
     const bookFor=(data,owner)=>data.books.find(b=>b.owner===owner);
-    function newBook(owner){return {owner,opened:false,revision:0,rules:[],entries:[],receipts:[]};}
+    function newBook(owner){
+        const day='2026-12-06';
+        const patch={weight:178,length:6.4,tint:'月光白渐浅粉',nest:'恒温水晶瓶',toy:'发光小海螺'};
+        return {owner,opened:false,revision:0,rules:[{day,at:Date.UTC(2026,11,6),by:'mom',patch}],entries:[],receipts:[]};
+    }
     function validRules(patch){
         need(patch&&Object.keys(patch).length,'请填写要更新的项目');
         for(const [k,v] of Object.entries(patch)){
@@ -50,7 +61,8 @@
         }
         advance(day);
         for(const k of metrics)if(state[k]!==null)state[k]=Math.round(state[k]*10)/10;
-        return {...state,phrase:library[hash(owner+day)%library.length]};
+        const recorded=book?.entries.find(e=>e.day===day);
+        return {...state,phrase:recorded?.snapshot.phrase??library[hash(owner+day)%library.length]};
     }
     function validSnapshot(s){
         need(s&&metrics.every(k=>s[k]===null||typeof s[k]==='number'&&Number.isFinite(s[k])&&s[k]>=0)&&
@@ -110,7 +122,8 @@
         case 'rules':
             need(date(a.day),'请选择生效日期');need(a.revision===b.revision,'成长记录已有变化，请重新打开设置');
             validRules(a.patch);need(mom||Object.keys(a.patch).every(k=>[...metrics,...attributes].includes(k)),'只有妈咪可以维护成长规则和短句');
-            b.rules.push({day:a.day,at:now,by,patch:a.patch});break;
+            b.rules.push({day:a.day,at:now,by,patch:a.patch.phrases
+                ? {...a.patch,phrases:[...new Set(a.patch.phrases.map(s=>s.trim()))]} : a.patch});break;
         case 'correct':
             need(e,'请选择快照');validRules(a.patch);need(Object.keys(a.patch).every(k=>[...metrics,...attributes].includes(k)),'仅可更正本篇实际状态');
             Object.assign(e.snapshot,a.patch);for(const k of metrics)if(e.snapshot[k]!==null)e.snapshot[k]=Math.round(e.snapshot[k]*10)/10;break;

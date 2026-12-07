@@ -37,6 +37,7 @@
                 + '<link rel="stylesheet" href="assets/css/cottage-atmosphere.css?v=' + stamp + '">');
         })(Date.now());
     </script>
+    <link rel="stylesheet" href="assets/css/fry-journal.css?v=2">
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
     <link rel="stylesheet" href="assets/css/couple-calendar.css?v=4">
 </head>
@@ -96,7 +97,7 @@
             muted playsinline disablepictureinpicture preload="none" hidden></video>
     </dialog>
     <script id="an-residence-return">
-(function(){try{const u=new URL(location.href),token=u.searchParams.get('an-return');if(u.searchParams.get('via')==='maintenance'){document.getElementById('local-opening').dataset.skip='';u.searchParams.delete('via');history.replaceState(null,'',u);}if(!token)return;const saved=JSON.parse(sessionStorage.getItem('an_residence_return_v1')||'null');const views=['chat','study','worlds','secret','reading','settings','time','opening','persona','models','characters','memory','worldinfo','presets','uitemplates','regex','usage','tools','vault','generator','novel','square','maintenance'];if(!saved||saved.token!==token||!views.includes(saved.current?.view))return;window.RPHubResidenceReturn=saved;document.getElementById('local-opening').dataset.skip='';sessionStorage.removeItem('an_residence_return_v1');u.searchParams.delete('an-return');history.replaceState(null,'',u);}catch(_){}})();
+(function(){try{const u=new URL(location.href),token=u.searchParams.get('an-return');if(u.searchParams.get('via')==='maintenance'){document.getElementById('local-opening').dataset.skip='';u.searchParams.delete('via');history.replaceState(null,'',u);}if(!token)return;const saved=JSON.parse(sessionStorage.getItem('an_residence_return_v1')||'null');const views=['chat','study','fry','worlds','secret','reading','settings','time','opening','persona','models','characters','memory','worldinfo','presets','uitemplates','regex','usage','tools','vault','generator','novel','square','maintenance'];if(!saved||saved.token!==token||!views.includes(saved.current?.view))return;window.RPHubResidenceReturn=saved;document.getElementById('local-opening').dataset.skip='';sessionStorage.removeItem('an_residence_return_v1');u.searchParams.delete('an-return');history.replaceState(saved.current.view==='fry'?history.state:null,'',u);}catch(_){}})();
     </script>
     <script id="local-opening-core">
 /* Device-local decoration. Media never enters the chat settings or backup stores. */
@@ -550,7 +551,7 @@
 
         <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><linearGradient id="an-functional-title-stroke" x1="0%" y1="0%" x2="100%" y2="35%"><stop offset="0%" stop-color="#C58BA9"/><stop offset="58%" stop-color="#FFF7FB"/><stop offset="100%" stop-color="#C4D9E8"/></linearGradient></defs></svg>
         <div v-if="shellNotice" class="shell-notice" role="status">{{shellNotice}}<button v-if="shellUndo" @click="undoShell">撤销</button></div>
-        <floating-navigation :view="(currentView.startsWith('cabinet') || ['calendar','shells'].includes(currentView)) ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
+        <floating-navigation :view="(currentView.startsWith('cabinet') || ['calendar','shells','fry'].includes(currentView)) ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
         <app-navigation :current-view="currentView" :open="isNavigationOpen"
             :memory-processing="isActiveBatchExtracting"
             :ui-template-running="uiTemplateUpdateStatus.state === 'running'" :user="user"
@@ -563,8 +564,9 @@
 
 
             <residence-spaces v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
-            <calendar-page v-if="currentView==='calendar'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :clock="calendarClock" :database="calendarDatabase" :shell-items="shellItems" :initial-day="shellCalendarDay" @shells="openShells" @back="goBackResidence"></calendar-page>
-            <keep-alive :max="1"><shell-page :key="JSON.stringify([currentCharacter?.uuid,shellVisit])" v-if="currentView==='shells'" :items="shellItems" :date="shellDate" :font-size="Number(settings.fontSize)||16" :database="calendarDatabase" @back="goBackResidence" @rename="renameShell" @remove="removeShell" @locate="locateShell" @reset-date="shellDate=''"></shell-page></keep-alive>
+            <calendar-page v-if="currentView==='calendar'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :clock="calendarClock" :database="calendarDatabase" :shell-items="shellItems" :initial-day="shellCalendarDay" :journal-main="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" @journal="openJournalDay" @shells="openShells" @back="goBackResidence"></calendar-page>
+            <fry-page v-if="currentView==='fry'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :allowed="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" :clock="calendarClock" :database="calendarDatabase" :route="journalRoute" :shell-items="shellItems" @position="saveJournalPosition" @back="exitJournal"></fry-page>
+            <keep-alive :max="1"><shell-page :resume-item="restoredJournalShell" @resumed="restoredJournalShell=''" :journal-main="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" @journal="openShellJournal" :key="JSON.stringify([currentCharacter?.uuid,shellVisit])" v-if="currentView==='shells'" :items="shellItems" :date="shellDate" :font-size="Number(settings.fontSize)||16" :database="calendarDatabase" @back="goBackResidence" @rename="renameShell" @remove="removeShell" @locate="locateShell" @reset-date="shellDate=''"></shell-page></keep-alive>
             <keep-alive :key="currentCharacter?.uuid || 'no-character'">
                 <archive-cabinet @locate-chat="locateOriginalChat" v-if="currentView==='cabinet' || currentView==='cabinet-source'" :view="currentView" :owner="currentCharacter?.uuid" @back="goBackResidence" @source="currentView='cabinet-source'"></archive-cabinet>
             </keep-alive>
@@ -3056,7 +3058,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'couple-calendar', 'calendar-chat', 'shell-store', 'shell-actions', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'couple-calendar', 'calendar-chat', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

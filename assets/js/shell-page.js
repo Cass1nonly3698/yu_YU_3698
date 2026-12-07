@@ -1,8 +1,8 @@
 import {dataUrls,displayPart} from './shell-snapshot.js';
 const {ref,computed,watch,onBeforeUnmount}=Vue;
 export default {
-    props:{items:Array,date:String,database:Function,fontSize:Number},
-    emits:['back','rename','remove','locate','reset-date'],
+    props:{resumeItem:String,journalMain:Boolean,items:Array,date:String,database:Function,fontSize:Number},
+    emits:['back','rename','remove','locate','reset-date','journal','resumed'],
     setup(props,{emit}){
         const scope=ref(props.date?'main':'*'),opened=ref(''),title=ref(''),editing=ref(false),docs=ref([]),error=ref('');
         const scroller=ref(null);let scrollTop=0;
@@ -22,6 +22,22 @@ export default {
                 docs.value=[item.context,item.reply].filter(Boolean).map(p=>({name:p.name,when:p.when,doc:displayPart(p,urls,props.fontSize||16)}));
             }catch(_){if(n===serial)error.value='收藏原图暂时无法读取，请稍后再打开。';}
         }
+        Vue.onActivated(async()=>{
+            await Vue.nextTick();
+            const item=props.items.find(i=>i.id===props.resumeItem && i.world==='main');
+            if(item && opened.value!==item.id)await open(item);
+            if(props.resumeItem)emit('resumed');
+        });
+        const journalLinks=ref([]);
+        watch(()=>[opened.value,props.journalMain,props.items],async(_,previous,onCleanup)=>{
+            let active=true;onCleanup(()=>{active=false;});journalLinks.value=[];
+            const item=props.items.find(x=>x.id===opened.value);
+            if(!item || item.world!=='main' || !props.journalMain)return;
+            try{
+                const book=FryJournal.bookFor(await FryJournal.read(props.database()),item.owner);
+                if(active)journalLinks.value=book?.entries.filter(e=>e.links.includes(item.id)).map(e=>({id:e.id,day:e.day}))||[];
+            }catch(_){ /* A journal read failure must not hide the original shell. */ }
+        });
         const observers=new Set();
         function fit(event){
             const frame=event.target,doc=frame.contentDocument;
@@ -34,7 +50,7 @@ export default {
         watch(opened,clearObservers,{flush:'sync'});
         watch(list,()=>{if(!list.value.some(i=>i.id===opened.value))opened.value='';});
         onBeforeUnmount(()=>{serial++;clearObservers();});
-        return {scroller,rememberScroll:e=>{if(e.target.isConnected)scrollTop=e.target.scrollTop;},scope,opened,editing,title,docs,worlds,list,error,open,fit,
+        return {journalLinks,scroller,rememberScroll:e=>{if(e.target.isConnected)scrollTop=e.target.scrollTop;},scope,opened,editing,title,docs,worlds,list,error,open,fit,
             label:i=>i.title||i.summary.slice(0,26)||'对话收藏',
             save:i=>{emit('rename',i,title.value);editing.value=false;}};
     },
@@ -46,6 +62,6 @@ export default {
     <div v-if="opened===item.id" class="shell-expanded"><small>收藏于 {{new Date(item.savedAt).toLocaleString('zh-CN')}}</small>
     <div v-for="(d,k) in docs" :key="item.id+k" class="shell-part"><b>{{d.name}}</b><small v-if="d.when">{{d.when}}</small><iframe sandbox="allow-same-origin" :title="d.name+'的收藏正文'" :srcdoc="d.doc" @load="fit"></iframe></div>
     <p v-if="error" role="alert">{{error}}</p><form v-if="editing" @submit.prevent="save(item)"><label>自定义标题<input v-model="title" maxlength="120"></label><button>保存标题</button></form>
-    <div class="shell-controls"><button @click="editing=!editing; title=item.title">修改标题</button><button @click="$emit('locate',item)">定位原文</button><button @click="$emit('remove',item)">取消收藏</button></div>
+    <div class="shell-controls"><button v-for="e in journalLinks" :key="e.id" @click="$emit('journal',e.id,item.id)">查看关联手札 · {{e.day}}</button><button @click="editing=!editing; title=item.title">修改标题</button><button @click="$emit('locate',item)">定位原文</button><button @click="$emit('remove',item)">取消收藏</button></div>
     </div></article></main></section>`
 };

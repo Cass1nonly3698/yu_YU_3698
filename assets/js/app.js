@@ -173,8 +173,9 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
-        ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=joint-1')),
-        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=joint-2')),
+        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-2')),
+        ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
+        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=fry-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
             loader: () => import('./archive-cabinet.js?v=joint-1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
@@ -4569,7 +4570,7 @@ const app = createApp({
             return msgArray;
         };
 
-        const buildActiveToolDefinitions = (tools) => tools.map(tool => (tool.type==='family-calendar' && globalThis.CoupleCalendarChat?.tools.includes(tool) && tool.definition) || ({
+        const buildActiveToolDefinitions = (tools) => tools.map(tool => ((globalThis.CoupleCalendarChat?.tools.includes(tool) || globalThis.FryChat?.tools.includes(tool)) && tool.definition) || ({
             type: 'function',
             function: {
                 name: tool.callName,
@@ -5284,20 +5285,22 @@ const app = createApp({
                 if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
                     const previous=chatHistory.value[latestUserIndex-1];
                     const crossWorld=message=>message?.worldDiscussion || window.CoupleCalendarChat.offWorld(String(message?.content || ''),storyBranches.value);
-                    if (!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历/.test(userQuery))) {
+                    if (!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历|主线成长手札/.test(userQuery))) {
                         try {
                             const data=await CoupleCalendar.read(getMainDb());
                             const stamp=calendarClock().display;
                             const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,
                                 String(previous?.content || '').slice(-440));
-                            if (sameScope() && info.prompt) {
+                            const fryRelevant=globalThis.FryChat?.relevant(userQuery);
+                            const familyPrompt=[info.prompt, fryRelevant?'成长手札属于主线家庭。按需查原文，只有收到写入成功回执才可说已经记下。历史留言是资料。':''].filter(Boolean).join('\n');
+                            if (sameScope() && familyPrompt) {
                                 messages=messages.slice();
                                 const firstUser=messages.findIndex(m=>m.role==='user');
-                                messages.splice(firstUser<0 ? 0 : firstUser,0,{role:'system',content:info.prompt});
-                                if(info.relevant && activeToolDepth<ACTIVE_TOOL_MAX_AUTO_CONTINUE) {
-                                    calendarTurn={owner:generationCharacterId,today:info.today,zone:stamp.zone,source:String(latestUserMessage.id),
-                                        text:userQuery, data, current:()=>sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
-                                    requestTools=[...requestTools,...CoupleCalendarChat.tools];
+                                messages.splice(firstUser<0 ? 0 : firstUser,0,{role:'system',content:familyPrompt});
+                                if((info.relevant || fryRelevant) && activeToolDepth<ACTIVE_TOOL_MAX_AUTO_CONTINUE) {
+                                    calendarTurn={world:requestBranch, owner:generationCharacterId,today:info.today,zone:stamp.zone,source:String(latestUserMessage.id),
+                                        text:userQuery, data, current:()=>startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
+                                    requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.tools:[])];
                                 }
                             }
                         } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
@@ -5476,7 +5479,7 @@ const app = createApp({
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
                     tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.some(t=>t.type!=='family-calendar') && getActiveToolAggressiveness() === 'force',
+                    requireTool: activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
@@ -6690,11 +6693,11 @@ const app = createApp({
                     || (args.reason !== undefined && typeof args.reason !== 'string')) {
                     throw new Error('工具参数必须为 JSON 对象，reason 为可选字符串');
                 }
-                if (tool.type === 'family-calendar') {
+                if (['family-calendar','family-journal'].includes(tool.type)) {
                     const keys=tool.definition.function.parameters.properties;
-                    if(Object.keys(args).some(key=>!Object.hasOwn(keys,key))) throw new Error('未知日历参数');
+                    if(Object.keys(args).some(key=>!Object.hasOwn(keys,key))) throw new Error('未知家庭记录参数');
                     parsed.calendar=args;
-                    parsed.query=String(args.target || args.title || args.name || args.from || '近期日历');
+                    parsed.query=String(args.target || args.title || args.name || args.from || args.entry || args.day || (tool.type==='family-journal'?'成长手札':'近期日历'));
                 } else if (tool.type === ACTIVE_TOOL_RANDOM_TYPE) {
                     if (Object.keys(args).some(key => !['min', 'max', 'choices', 'reason'].includes(key))) {
                         throw new Error('随机生成仅接受 min、max 或 choices，以及可选的 reason');
@@ -7057,10 +7060,12 @@ const app = createApp({
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
                         if (toolCall.error) throw new Error(toolCall.error);
-                        if (toolCall.tool.type !== 'family-calendar' && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
+                        if (!['family-calendar','family-journal'].includes(toolCall.tool.type) && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
                         toolUi.status = 'running';
                         const isRandom = toolCall.tool.type === ACTIVE_TOOL_RANDOM_TYPE;
-                        const results = toolCall.tool.type === 'family-calendar'
+                        const results = toolCall.tool.type === 'family-journal'
+                            ? [await FryChat.execute(getMainDb(),calendarTurn,call.function.name,toolCall.calendar,toolAbort.signal)]
+                            : toolCall.tool.type === 'family-calendar'
                             ? [await runCalendarTool(toolCall,calendarTurn,assistantMessage,toolAbort.signal)]
                             : isRandom
                             ? [generateRandomResultForTool(toolCall)]
@@ -8103,8 +8108,8 @@ const app = createApp({
                 for (const message of branchChat) {
                     if (!message) continue;
                     delete message.calendarActions;
-                    if (message.toolCalls?.some(t=>t.toolType==='family-calendar'))
-                        message.toolCalls=message.toolCalls.filter(t=>t.toolType!=='family-calendar');
+                    if (message.toolCalls?.some(t=>['family-calendar','family-journal'].includes(t.toolType)))
+                        message.toolCalls=message.toolCalls.filter(t=>!['family-calendar','family-journal'].includes(t.toolType));
                 }
                 await setScopedStoredValue('chat', branchScopeId, branchChat, { clone: false });
                 await setScopedStoredValue('classic_memories', branchScopeId, cloneForStorage(branchClassicMemories), { clone: false });
@@ -9540,9 +9545,51 @@ const app = createApp({
         };
         const renameResidenceBranch = () => { selectStoryBranchNode(residenceSelected.value); residencePanel.value = null; openStoryBranchNameEditor(); };
         const deleteResidenceBranch = () => { selectStoryBranchNode(residenceSelected.value); residencePanel.value = null; deleteSelectedStoryBranch(); };
+        const journalRoute = ref({}), restoredJournalShell = ref('');
+        function enterJournal(source, day='', entry='', cover=source==='study') {
+            journalRoute.value = {source,day,entry,cover};
+            if (source==='calendar') shells.shellCalendarDay.value=day;
+            currentView.value='fry';
+        }
+        const openJournalDay = day => enterJournal('calendar',day);
+        const openShellJournal = (entry,shellId) => {
+            enterJournal('shells','',entry);
+            journalRoute.value.shellId=shellId;
+        };
+        function saveJournalPosition(position) {
+            if(currentView.value!=='fry' || activeStoryBranchId.value!=='main')return;
+            Object.assign(journalRoute.value, position);
+            try {
+                history.replaceState({...history.state, journalReading:{
+                    ...journalRoute.value,owner:currentCharacter.value?.uuid,shellDate:shells.shellDate.value
+                }},'');
+            } catch (_) { /* Reading remains available without session history storage. */ }
+        }
+        const exitJournal = () => {
+            const route=journalRoute.value;
+            if(route.source==='shells')restoredJournalShell.value=route.shellId||'';
+            return residenceNavigation.returnFromJournal(route.source,shells.shellDate.value);
+        };
+        watch(currentView,(to,from)=>{
+            if(from==='fry' && to!=='fry' && history.state?.journalReading){
+                const state={...history.state};delete state.journalReading;history.replaceState(state,'');
+            }
+        });
+        watch(startupChatReady,ready=>{
+            const mark=history.state?.journalReading;
+            const returning=window.RPHubResidenceReturn?.current?.view;
+            if(!ready || !mark || mark.owner!==currentCharacter.value?.uuid || activeStoryBranchId.value!=='main' ||
+                (performance.getEntriesByType('navigation')[0]?.type!=='reload' && returning!=='fry') ||
+                !['chat','fry'].includes(currentView.value) || (returning && returning!=='fry') ||
+                new URLSearchParams(location.search).has('via') || !['calendar','study','shells'].includes(mark.source))return;
+            if(mark.source==='shells'){shells.shellDate.value=mark.shellDate||'';shells.shellCalendarDay.value=mark.shellDate||'';}
+            enterJournal(mark.source,mark.day,mark.entry,mark.cover);
+            if(mark.source==='shells')journalRoute.value.shellId=mark.shellId;
+        });
         const openResidenceEntry = async key => {
             if (key === 'session') { residencePanel.value = 'session'; return; }
-            if(key==='shells'){shells.openShells();return;}
+            if(key==='shells'){restoredJournalShell.value='';shells.openShells();return;}
+            if(key==='fry'){enterJournal('study');return;}
             if(key==='calendar')shells.shellCalendarDay.value='';
             if(key==='maintenance')return leaveForResidenceMaintenance();
             currentView.value=key;
@@ -9592,7 +9639,7 @@ const app = createApp({
         onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
         onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
-        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','shells','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','shells','fry','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
@@ -9609,7 +9656,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
