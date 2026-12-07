@@ -10,12 +10,13 @@
     const PENDING = 'rp_hub_full_backup_pending_v1', LOCK = 'rp-hub-local-data-v1';
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
     const SHELLS='rp_hub_shells_v1', SHELL_IMAGES='rp_hub_shell_assets_v1';
+    const FRY='rp_hub_fry_journal_v1', FRY_MEDIA='rp_hub_fry_keepsakes_v1';
     const CALENDAR = 'rp_hub_couple_calendar_v1';
     const NOVEL_LIBRARY = 'rp_hub_novel_library';
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1','fry_journal_v1','fry_keepsakes_v1']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
@@ -108,6 +109,8 @@
             else if (key.startsWith('rp_hub_mailbox_v2_')) out.letters += value.length;
             else if (key === 'rp_hub_presets') out.presets = value.length;
             else if (key === 'rp_hub_global_worldinfo') out.worldinfo += value.length;
+            else if(key===FRY){out.fryEntries=value.books.reduce((n,b)=>n+b.entries.length,0);out.fryNotes=value.books.reduce((n,b)=>n+b.entries.reduce((k,e)=>k+e.notes.length,0),0);}
+            else if(key===FRY_MEDIA)out.fryImages=Object.keys(value.pool).length;
             else if(key===SHELLS) out.shells=value.items.length;
             else if(key===SHELL_IMAGES) out.shellImages=Object.keys(value).length;
             else if (key === CALENDAR) {
@@ -139,6 +142,11 @@
             const api=typeof module==='object' && module.exports?require('./shell-store.js'):globalThis.ShoreShells;
             try { api.validate(records.get(SHELLS),records.get(SHELL_IMAGES)); }
             catch (_) { fail('FORMAT','拾贝集或原图无法校验，已停止处理'); }
+        }
+        if(records.has(FRY)||records.has(FRY_MEDIA)){
+            const fry=typeof module==='object'&&module.exports?require('./fry-journal.js'):globalThis.FryJournal;
+            try { fry.validate(records.get(FRY),records.get(FRY_MEDIA)??fry.emptyMedia()); }
+            catch (_) {fail('FORMAT','成长手札、留言或图文关联无效');}
         }
         const chars = records.get('rp_hub_characters') || [];
         if (!Array.isArray(chars)) fail('FORMAT', '角色清单无效');
@@ -234,8 +242,8 @@
         }
         async function verifyShellImages(snapshot){
             const pool=snapshot.records.find(r=>r.key===SHELL_IMAGES)?.value;
-            if(!pool)return snapshot;
-            for(const [id,image] of Object.entries(pool)){
+            const fryPool=snapshot.records.find(r=>r.key===FRY_MEDIA)?.value?.pool;
+            for(const images of [pool,fryPool])for(const [id,image] of Object.entries(images||{})){
                 const bytes=new Uint8Array(await env.crypto.subtle.digest('SHA-256',image.bytes));
                 const actual=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
                 if(actual!==id)fail('INTEGRITY','拾贝原图与收藏指纹不一致，已停止处理');
@@ -248,7 +256,7 @@
                 for (const record of rows) {
                     const key = typeof record.key === 'string' ? logical(record.key) : record.key;
                     // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
-                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES].includes(key) && (rows !== primary || record.key !== key)))
+                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES,FRY,FRY_MEDIA].includes(key) && (rows !== primary || record.key !== key)))
                         fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
                     merged.set(key, { key, value: record.value });
                 }
@@ -337,6 +345,10 @@
                 }
                 records.set(r.key, value);
             }
+            // A diary archive may have no media record until the first link. Its empty
+            // media set belongs to the incoming journal, including on a populated target.
+            if (incomingKeys.has(FRY) && !incomingKeys.has(FRY_MEDIA) && records.has(FRY_MEDIA))
+                records.set(FRY_MEDIA,{items:[],pool:{}});
             const local = new Map(target.local.map(r => [r.key, r.value]));
             incoming.local.forEach(r => local.set(r.key, r.value));
             return validate({ schema: 1, records: [...records].map(([key, value]) => ({ key, value })).sort((a, b) => a.key.localeCompare(b.key)), local: [...local].map(([key, value]) => ({ key, value })) });

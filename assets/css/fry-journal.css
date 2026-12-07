@@ -1,0 +1,110 @@
+@font-face{font-family:FryBoard;src:url(../fonts/fry/Dymon-ShouXieTi.otf) format("opentype");font-display:swap}
+.fry-page{
+ --ink:#484541;--muted:#8b8580;--accent:#e8b9c7;--cream:#fffcf8;--ui:-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;--paper:url(../fry/crayon/paper.png) repeat var(--cream);
+ --page-edge:clamp(18px,5vw,21px);--sheet-gap:clamp(12px,3.2vw,13px);
+ /* Six repeats between the gutter centres leave a whole dot visible on either side. */
+ --dot-columns:6;--dot-step:calc((100% - var(--page-edge)) / var(--dot-columns));--dot-x:calc(var(--page-edge) / 2);
+ --dot-ink:#b9d7eb 7.7px,transparent 8.4px;
+ --margin-pattern:radial-gradient(circle at var(--dot-x) 16px,var(--dot-ink)) 0 0 / var(--dot-step) 64px repeat,
+   radial-gradient(circle at calc(50% + var(--dot-x)) 48px,var(--dot-ink)) 0 0 / var(--dot-step) 64px repeat #eff7fb;
+ --mom:FryMomLocal,"平方上上谦体","Kaiti SC","STKaiti",serif;
+ --dad:FryDadLocal,"我爱万伟伟手写体","Kaiti SC","STKaiti",serif;
+ --deckle:polygon(1.1% 3.3px,5% 2.4px,9% 3.3px,14% 1.4px,20% 2.4px,26% 1.2px,32% 2.1px,39% 0.9px,45% 2.1px,54% 0.4px,60% 1.8px,68% 0.9px,74% 1.8px,83% 0.8px,91% 1.8px,98.9% 0.8px,99.3% 4%,99% 11%,99.5% 18%,99.1% 28%,99.7% 39%,99.3% 48%,99.8% 60%,99.2% 75%,99.7% 84%,99.2% calc(100% - 4.2px),95% calc(100% - 2.2px),90% calc(100% - 3.3px),86% calc(100% - 1.5px),79% calc(100% - 2.7px),72% calc(100% - 0.9px),66% calc(100% - 2.1px),58% calc(100% - 0.6px),51% calc(100% - 2.1px),44% calc(100% - 0.5px),38% calc(100% - 2.1px),31% calc(100% - 0.6px),25% calc(100% - 1.8px),18% calc(100% - 0.6px),12% calc(100% - 1.8px),6% calc(100% - 0.6px),.7% calc(100% - 2.1px),1% 93%,.55% 83%,.9% 74%,.45% 63%,.8% 53%,.4% 45%,.8% 34%,.5% 21%,1% 12%);
+ width:100%;height:100%;min-height:0;display:flex;flex-direction:column;color:var(--ink);background:var(--cream);
+ font:400 16px/1.5 var(--ui);font-synthesis:none
+}
+.fry-page *{box-sizing:border-box}
+.fry-page :is(button,input,select,textarea){font-family:var(--ui);color:var(--ink)}
+.fry-page :is(button,summary){cursor:pointer}
+.fry-page button:disabled{color:var(--muted);opacity:.55;cursor:default}
+.fry-page :is(button,summary,input,textarea,select):focus-visible,.fry-jump:focus-within{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+.fry-page img{display:block;object-fit:contain;pointer-events:none;user-select:none}
+.fry-page :is(h1,h2,time,.fry-letter p){text-decoration:none}
+.fry-nav{display:grid;grid-template-columns:56px 1fr 56px;align-items:center;text-align:center;background:var(--paper);min-height:49px;padding:0 6px;flex:none}
+.fry-nav h1{font:500 19px/1.4 var(--ui);letter-spacing:.08em;margin:0}
+.fry-nav button{font-size:14px;min-height:44px}
+.fry-nav button:first-child{font-size:29px;line-height:1}
+.fry-scroll{overflow-y:auto;overscroll-behavior:contain;flex:1;min-height:0;width:100%;max-width:660px;margin:auto;background:var(--paper)}
+.fry-sheets{min-height:100%;padding:var(--sheet-gap) var(--page-edge) max(var(--sheet-gap),env(safe-area-inset-bottom));background:var(--margin-pattern)}
+.fry-paper,.fry-index,.fry-tools{position:relative;isolation:isolate}
+.fry-paper::before,.fry-paper::after,.fry-index::before,.fry-tools::before{position:absolute;inset:0;content:"";z-index:-1;pointer-events:none;clip-path:var(--deckle)}
+.fry-paper::before{transform:translate(-1px,1px);background:#eaded1}
+.fry-paper::after,.fry-index::before,.fry-tools::before{background:var(--paper)}
+/* Keep the animals at the paper edges, with a clear column for the dedication and the page turn. */
+.fry-dedication{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
+ min-height:clamp(494px,calc(100svh - 49px - var(--sheet-gap) - var(--sheet-gap)),850px);padding-top:clamp(16px,3.8svh,34px);clip-path:var(--deckle);overflow:hidden}
+.fry-ribbon{width:clamp(110px,35%,165px);height:auto}
+.fry-letter{max-width:100%;width:max-content;margin:clamp(12px,2.4svh,23px) auto 0;padding-inline:8px;
+ font:clamp(23px,6.5vw,29px)/1.54 var(--mom);color:var(--ink)}
+.fry-letter p{margin:0}.fry-letter p+p{margin-top:clamp(11px,2svh,19px)}
+.fry-sign{display:flex;justify-content:flex-end;align-items:baseline;gap:clamp(10px,3vw,14px);white-space:nowrap}
+.fry-sign .dad-ink,.fry-sign .mom-ink{font-size:1.2em}
+.fry-sign .dad-ink,.fry-note.dad-ink p{font-family:var(--dad)}
+.fry-sign .dad-ink{color:#48799d}.fry-sign .mom-ink{color:#c47791}
+.fry-family{position:relative;flex:1 0 auto;width:100%;min-height:clamp(224px,33svh,328px);margin-top:4px;overflow:hidden}
+.fry-family img{position:absolute;height:auto}
+.fry-family-blue{width:min(36%,122px);left:-3%;top:3%;transform:rotate(14deg)}
+.fry-family-red{width:min(32%,114px);right:-3%;top:16%;transform:rotate(-16deg)}
+.fry-family-baby{width:min(23%,72px);left:52%;top:34%;transform:translateX(-50%) rotate(-12deg)}
+.fry-family-bubbles{width:4.4%;left:64%;top:29%;transform:rotate(21deg)}
+.fry-family-heart{width:6.4%;left:40%;top:21%;transform:rotate(-12deg)}
+.fry-family-left-cow{width:46%;left:-15%;top:39%;transform:rotate(19deg)}
+.fry-family-right-cow{width:42%;right:-16%;bottom:1%;transform:rotate(-22deg)}
+.fry-family-octopus{width:25%;left:1.5%;bottom:-1%;transform:rotate(15deg)}
+.fry-family-jelly{width:20%;right:-4%;top:47%;transform:rotate(-24deg)}
+.fry-family-crab{width:20%;left:53%;bottom:max(26%,84px);transform:rotate(-9deg)}
+.fry-turn{position:absolute;bottom:clamp(20px,4.4svh,36px);left:50%;transform:translateX(-50%);
+ display:inline-flex;align-items:center;justify-content:center;gap:12px;min-height:44px;white-space:nowrap;
+ border:1px solid var(--accent);border-radius:24px;padding:7px 18px;background:var(--paper);font-size:15px}
+.fry-turn span{font:22px/1 var(--ui)}
+.fry-pager{display:flex;align-items:center;justify-content:space-around;gap:3px;padding:2px 8px;margin-bottom:var(--sheet-gap)}
+.fry-pager button,.fry-jump{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:4px;font:14px/1.4 var(--ui);white-space:nowrap}
+.fry-jump{position:relative;gap:5px;cursor:pointer}
+.fry-jump select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}
+.fry-leaf{touch-action:pan-y pinch-zoom}
+.fry-writing{padding:18px clamp(19px,6vw,39px) 27px;min-height:205px}
+.fry-dateline{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.fry-weather{height:40px;width:80px;position:relative;flex:none}
+.fry-weather img,.fry-tide img{position:absolute}
+.fry-weather img:first-child{width:36px;top:0;left:32px;transform:rotate(9deg)}
+.fry-weather img:last-child{width:43px;bottom:0;left:0;transform:rotate(-6deg)}
+.fry-writing time{font:15px/1.5 var(--ui);color:var(--muted);font-variant-numeric:tabular-nums}
+.fry-note+.fry-note{margin-top:21px}
+.fry-author{display:flex;align-items:center;gap:7px;color:var(--muted);font:14px/1.5 var(--ui);margin-bottom:5px}
+.fry-author img{width:24px}.dad-ink .fry-author img{width:29px}
+.fry-note p,.fry-first{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.fry-note p{font:23px/1.6 var(--mom)}.fry-note.dad-ink p{font-size:20px;line-height:1.78}
+.fry-first{color:var(--muted);font-size:16px}
+.fry-dashboard{margin-top:var(--sheet-gap);padding:18px 13px 9px}
+.fry-dashboard>p{display:flex;align-items:center;justify-content:center;gap:8px;font:500 17px/1.5 var(--ui);margin:0 0 17px;overflow-wrap:anywhere}
+.fry-dashboard>p img{width:34px;flex:none;transform:rotate(-8deg)}
+.fry-dashboard dl{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px 4px;margin:0}
+.fry-dashboard dl div{grid-column:span 2;text-align:center;min-width:0}.fry-dashboard dl div:nth-child(n+4){grid-column:span 3}
+.fry-dashboard dt{color:var(--muted);font-size:14px;margin-bottom:4px}
+.fry-dashboard dd{font:16px/1.45 var(--ui);margin:0;overflow-wrap:anywhere}
+.fry-dashboard .fry-number{font:21px/1.15 FryBoard,var(--ui)}
+.fry-swatch{display:inline-block;vertical-align:middle;width:19px;height:10px;border-radius:65% 44% 58% 46%;margin-right:4px;background:linear-gradient(120deg,#f7dfef,#fbebed 32%,var(--fin) 84%)}
+.fry-tide{height:23px;position:relative;margin:2px 8px 0}
+.fry-tide img:first-child{width:57%;left:19%;bottom:0;opacity:.73}
+.fry-tide img:last-child{width:22px;bottom:1px;right:1%;transform:rotate(10deg)}
+.fry-tools,.fry-index,.fry-message{margin-top:var(--sheet-gap)}
+.fry-tools,.fry-actions,.fry-manage{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.fry-tools{justify-content:space-around;padding:2px 6px}
+.fry-tools button,.fry-index button,.fry-index summary,.fry-actions button{font:14px/1.45 var(--ui);min-height:44px;padding:9px 5px}
+.fry-index{padding:3px 16px}
+.fry-index summary,.fry-manage span,.fry-form small{color:var(--muted)}
+.fry-manage span{margin-right:auto;font-size:14px}
+.fry-form,.fry-message{padding:23px}
+.fry-form h2{font:500 20px/1.5 var(--ui);margin:0 0 13px}
+.fry-form label{display:block;margin:13px 0;font:15px/1.5 var(--ui)}
+.fry-form input:not([type=checkbox]),.fry-form textarea{display:block;margin-top:4px;width:100%;background:var(--cream);border:1px solid #dedad5;border-radius:7px;padding:8px;min-height:42px;font-size:16px;accent-color:var(--accent)}
+.fry-form .fry-handwriting{font:22px/1.5 var(--mom)}
+.fry-actions button{padding:8px 16px;border:1px solid #dedad5;border-radius:12px}
+.fry-check input{accent-color:var(--accent);margin-right:8px}.fry-index iframe{display:block;width:100%;height:300px;border:0}
+.fry-alert,.fry-status:not(:empty){background:var(--cream);color:var(--ink);padding:8px;text-align:center}
+
+@media(max-width:350px){
+ .fry-page{--dot-columns:5}
+ .fry-writing{padding-inline:14px}.fry-letter{padding-inline:4px}
+ .fry-family-left-cow{left:-19%;width:43%;top:36%}.fry-family-right-cow{right:-19%}.fry-family-octopus{left:0}
+}

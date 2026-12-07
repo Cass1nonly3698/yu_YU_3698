@@ -1,24 +1,26 @@
 const C = window.CoupleCalendar;
 const {ref,computed,watch,onMounted,onBeforeUnmount} = Vue;
 export default {
-    props:{shellItems:{type:Array,default:()=>[]},initialDay:String,owner:String, clock:{type:Function,required:true}, database:{type:Function,required:true}},
-    emits:['back','shells'],
+    props:{journalMain:Boolean,shellItems:{type:Array,default:()=>[]},initialDay:String,owner:String, clock:{type:Function,required:true}, database:{type:Function,required:true}},
+    emits:['back','shells','journal'],
     setup(props) {
         const stamp = () => props.clock().display;
         const today = ref(stamp().localMinute.slice(0,10));
         const selected = ref(props.initialDay || today.value), month = ref(selected.value.slice(0,7));
         const data = ref(C.empty()), error = ref(''), form = ref(null), revision = ref(null);
         const scope = ref('single'), undoError = ref(''), saving = ref(false);
-        const recent=ref(null);let undoTimer;
+        const journalEntries=ref([]), recent=ref(null);let undoTimer;
         const label = by => by === 'character' ? '祁煜' : '我';
         const iso = dt => dt.toISOString().slice(0,10);
         const prettyTime = item => item.timing === '具体时间' ? item.time + ' · ' + item.zone : item.timing;
         async function refresh() {
             const owner = props.owner;
-            try { const next = await C.read(props.database()); if (owner === props.owner) data.value = next; }
+            try { const next = await C.read(props.database()); if (owner === props.owner) data.value = next;
+                const journal=props.journalMain && await FryJournal.read(props.database());
+                if(owner===props.owner)journalEntries.value=props.journalMain&&journal ? FryJournal.bookFor(journal,owner)?.entries??[] : []; }
             catch(err) { error.value = err.message; }
         }
-        watch(()=>props.owner,()=>{form.value=null; recent.value=null;data.value=C.empty(); refresh();},{immediate:true});
+        watch(()=>[props.owner,props.journalMain],()=>{journalEntries.value=[];form.value=null; recent.value=null;data.value=C.empty(); refresh();},{immediate:true});
         function visibility() {
             if(document.visibilityState === 'visible') { today.value=stamp().localMinute.slice(0,10); refresh(); }
         }
@@ -87,7 +89,7 @@ export default {
             } catch(err){undoError.value=c.id; error.value=err.message; await refresh();} finally{saving.value=false;}
         }
         function cancelOccurrence(){if(!revision.value)return;scope.value=revision.value.annual?'year':'single';form.value={...revision.value,status:'已取消'};save();}
-        return {recent,cancelOccurrence,C,today,selected,month,form,scope,revision,error,undoError,saving,cells,dated,undated,marked,
+        return {journalCount:computed(()=>journalEntries.value.filter(e=>e.day===selected.value).length),recent,cancelOccurrence,C,today,selected,month,form,scope,revision,error,undoError,saving,cells,dated,undated,marked,
             counts,statusLabel:C.statusLabel,label,prettyTime,pick,goMonth,moveMonth,create,edit,switchScope,save,undo,
             stampLabel:t=>new Date(t).toLocaleString('zh-CN',{timeZone:stamp().zone,hour12:false})};
     },
@@ -101,6 +103,7 @@ export default {
           <div class="cal-line"><h2 class="cal-day-heading">{{Number(selected.slice(5,7))}}月{{Number(selected.slice(-2))}}日的记录</h2><button class="cal-action" :disabled="!owner" @click="create">＋ 新增约定</button></div>
           <button v-if="counts.get(selected)" class="cal-record-link" @click="$emit('shells',selected)">当日拾贝 · {{counts.get(selected)}} 条</button>
           <p v-else class="cal-empty">当日拾贝 · 0 条</p>
+          <button v-if="journalMain && journalCount" class="cal-record-link" @click="$emit('journal',selected)">当日手札 · {{journalCount}} 篇</button>
           <p v-if="!owner">请先选择主线角色。</p>
           <template v-for="(items,i) in [dated,undated]" :key="i"><h2 v-if="i" class="cal-day-heading">日期待定</h2>
             <p v-if="!items.length" class="cal-empty">{{i?'暂无待定日期的约定':'当日暂无安排'}}</p>
