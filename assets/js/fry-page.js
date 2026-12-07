@@ -11,6 +11,8 @@ export default {
  setup(p,{emit}){
     const book=ref(null),cover=ref(false),loaded=ref(false),edit=ref(null),err=ref(''),busy=ref(false),focus=ref(''),notice=ref(''),linked=ref([]),doc=ref([]),choices=ref([]);
     const scroller=ref(null), fontStatus=ref({}), fontPending=ref({});
+    // Start the card font on the cover, before the first measurements are painted.
+    document.fonts?.load('21px FryBoard', '0123456789. gcm').catch(()=>{});
     for(const font of fonts){
         fontPending.value[font.slot]=true;
         restoreFont(font).then(ok=>fontStatus.value[font.slot]=ok?'已载入':'待导入')

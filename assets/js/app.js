@@ -173,7 +173,7 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
-        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-2')),
+        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-3')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
         CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=fry-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({

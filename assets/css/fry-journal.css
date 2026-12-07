@@ -1,4 +1,4 @@
-@font-face{font-family:FryBoard;src:url(../fonts/fry/Dymon-ShouXieTi.otf) format("opentype");font-display:swap}
+@font-face{font-family:FryBoard;src:url(../fonts/fry/Dymon-ShouXieTi.woff) format("woff"),url(../fonts/fry/Dymon-ShouXieTi.otf?v=18eefb92) format("opentype");font-display:swap}
 .fry-page{
  --ink:#484541;--muted:#8b8580;--accent:#e8b9c7;--cream:#fffcf8;--ui:-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;--paper:url(../fry/crayon/paper.png) repeat var(--cream);
  --page-edge:clamp(18px,5vw,21px);--sheet-gap:clamp(12px,3.2vw,13px);
@@ -83,7 +83,8 @@
 .fry-dashboard dt{color:var(--muted);font-size:14px;margin-bottom:4px}
 .fry-dashboard dd{font:16px/1.45 var(--ui);margin:0;overflow-wrap:anywhere}
 .fry-dashboard .fry-number{font:21px/1.15 FryBoard,var(--ui)}
-.fry-swatch{display:inline-block;vertical-align:middle;width:19px;height:10px;border-radius:65% 44% 58% 46%;margin-right:4px;background:linear-gradient(120deg,#f7dfef,#fbebed 32%,var(--fin) 84%)}
+.fry-dashboard dd:has(> .fry-swatch){text-wrap:balance}
+.fry-swatch{display:block;width:19px;height:10px;border-radius:65% 44% 58% 46%;margin:0 auto 2px;background:linear-gradient(120deg,#f7dfef,#fbebed 32%,var(--fin) 84%)}
 .fry-tide{height:23px;position:relative;margin:2px 8px 0}
 .fry-tide img:first-child{width:57%;left:19%;bottom:0;opacity:.73}
 .fry-tide img:last-child{width:22px;bottom:1px;right:1%;transform:rotate(10deg)}
