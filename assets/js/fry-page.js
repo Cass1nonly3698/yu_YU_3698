@@ -189,7 +189,7 @@ export default {
  <p v-if="!entry" class="fry-first">写下留给小小鱼的第一篇日记。</p></div>
  </article>
  <section class="fry-paper fry-dashboard"><p><img src="assets/fry/crayon/fry.png" alt="">{{state.phrase}}</p>
- <dl><div v-for="[k,label,unit] in fields.slice(0,5)" :key="k"><dt>{{label}}</dt><dd :class="{'fry-number':unit && state[k]!==null}"><i v-if="k==='tint'" class="fry-swatch" :style="{'--fin':finColor}" aria-hidden="true"></i>{{unit?(state[k]===null?'待记录':state[k].toFixed(1)+' '+unit):state[k]}}</dd></div></dl><div class="fry-tide" aria-hidden="true"><img src="assets/fry/crayon/wave.png" alt=""><img src="assets/fry/crayon/jelly.png" alt=""></div></section></div>
+ <dl><div v-for="[k,label,unit] in fields.slice(0,5)" :key="k"><dt>{{label}}</dt><dd :class="{'fry-number':unit && state[k]!==null}"><i v-if="k==='tint'" class="fry-swatch" :style="{'--fin':finColor}" aria-hidden="true"></i>{{unit?(state[k]===null?'待记录':state[k].toFixed(k==='length'?2:1)+' '+unit):state[k]}}</dd></div></dl><div class="fry-tide" aria-hidden="true"><img src="assets/fry/crayon/wave.png" alt=""><img src="assets/fry/crayon/jelly.png" alt=""></div></section></div>
  <div class="fry-tools"><button @click="form('create')">＋ 新写一篇</button><button v-if="entry" @click="form('append')">补写留言</button><button @click="form('rules')">成长设置</button></div>
  <div v-if="entry" class="fry-index">
  <details :key="focus"><summary>整理本篇</summary><div class="fry-actions"><button @click="form('links')">关联拾贝</button><button @click="form('correct')">更正快照</button><button @click="form('remove')">移除整篇</button></div>

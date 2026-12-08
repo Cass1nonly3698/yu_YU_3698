@@ -37,9 +37,9 @@
                 + '<link rel="stylesheet" href="assets/css/cottage-atmosphere.css?v=' + stamp + '">');
         })(Date.now());
     </script>
-    <link rel="stylesheet" href="assets/css/fry-journal.css?v=3">
+    <link rel="stylesheet" href="assets/css/fry-journal.css?v=4">
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
-    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=4">
+    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=5">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -1203,7 +1203,9 @@
                                 </div>
                             </div>
                         </transition>
-                        <div v-if="referenceChoice && canReference" class="reference-chip"><span>{{referenceChoice.mode==='once'?'仅本轮引用':'持续引用'}} · {{referenceChoice.name}}</span><button type="button" :disabled="isConversationBusy" @click="clearReference">解除引用</button></div>
+                        <div v-if="referenceChoice && canReference" class="reference-chip"><span class="reference-mode">{{referenceChoice.mode==='once'?'仅本轮引用':'持续引用'}}</span>
+                            <span class="reference-name" :title="referenceChoice.name">{{referenceChoice.name}}</span>
+                            <button class="reference-clear" type="button" aria-label="解除引用" title="解除引用" :disabled="isConversationBusy" @click="clearReference"><span aria-hidden="true">×</span></button></div>
                         <button v-if="awayFromBottom && !showChatModelSelector" type="button" class="chat-latest" @click="jumpLatest" title="回到最新消息" aria-label="回到最新消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></button>
                         <div class="chat-draft-row">
                             <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"

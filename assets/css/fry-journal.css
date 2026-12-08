@@ -78,10 +78,10 @@
 .fry-dashboard{margin-top:var(--sheet-gap);padding:18px 13px 9px}
 .fry-dashboard>p{display:flex;align-items:center;justify-content:center;gap:8px;font:500 17px/1.5 var(--ui);margin:0 0 17px;overflow-wrap:anywhere}
 .fry-dashboard>p img{width:34px;flex:none;transform:rotate(-8deg)}
-.fry-dashboard dl{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px 4px;margin:0}
-.fry-dashboard dl div{grid-column:span 2;text-align:center;min-width:0}.fry-dashboard dl div:nth-child(n+4){grid-column:span 3}
+.fry-dashboard dl{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:1fr;gap:8px 4px;margin:0}
+.fry-dashboard dl div{grid-column:span 2;text-align:center;min-width:0;display:grid;grid-template-rows:auto 1fr;padding-block:6px}.fry-dashboard dl div:nth-child(n+4){grid-column:span 3}
 .fry-dashboard dt{color:var(--muted);font-size:14px;margin-bottom:4px}
-.fry-dashboard dd{font:16px/1.45 var(--ui);margin:0;overflow-wrap:anywhere}
+.fry-dashboard dd{font:16px/1.45 var(--ui);margin:0;align-self:center;overflow-wrap:anywhere}
 .fry-dashboard .fry-number{font:21px/1.15 FryBoard,var(--ui)}
 .fry-dashboard dd:has(> .fry-swatch){text-wrap:balance}
 .fry-swatch{display:block;width:19px;height:10px;border-radius:65% 44% 58% 46%;margin:0 auto 2px;background:linear-gradient(120deg,#f7dfef,#fbebed 32%,var(--fin) 84%)}
