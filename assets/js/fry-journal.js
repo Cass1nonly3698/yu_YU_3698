@@ -60,7 +60,7 @@
             }
         }
         advance(day);
-        for(const k of metrics)if(state[k]!==null)state[k]=Math.round(state[k]*10)/10;
+        if(state.weight!==null)state.weight=Math.round(state.weight*10)/10;
         const recorded=book?.entries.find(e=>e.day===day);
         return {...state,phrase:recorded?.snapshot.phrase??library[hash(owner+day)%library.length]};
     }
@@ -126,7 +126,9 @@
                 ? {...a.patch,phrases:[...new Set(a.patch.phrases.map(s=>s.trim()))]} : a.patch});break;
         case 'correct':
             need(e,'请选择快照');validRules(a.patch);need(Object.keys(a.patch).every(k=>[...metrics,...attributes].includes(k)),'仅可更正本篇实际状态');
-            Object.assign(e.snapshot,a.patch);for(const k of metrics)if(e.snapshot[k]!==null)e.snapshot[k]=Math.round(e.snapshot[k]*10)/10;break;
+            Object.assign(e.snapshot,a.patch);
+            if(Object.hasOwn(a.patch,'weight'))e.snapshot.weight=Math.round(a.patch.weight*10)/10;
+            break;
         case 'links':{
             need(mom&&e&&Array.isArray(a.links),'请选择主线拾贝');
             for(const id of new Set(a.links)){

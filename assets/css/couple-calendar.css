@@ -34,7 +34,6 @@
 .family-calendar .cal-alert {padding:10px;border:1px solid currentColor;border-radius:12px}
 html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(--page-bg);--cal-card:#263643;--cal-ink:#e0ebf3;--cal-line:#496170}
 .family-calendar .cal-form h2 {margin-top:0}
-.study button.calendar-feature {display:block;width:100%;text-align:left}
 .cal-receipts > .cal-receipt {display:grid;gap:4px;margin:8px 0;padding:10px 14px;border-radius:12px;background:#e7f0f7;color:#293e52;border:1px solid #c4d9e8;font-size:.88rem;overflow-wrap:anywhere}
 .cal-receipts > .cal-receipt small {white-space:pre-line}
 .cal-receipts > .cal-receipt button {min-height:38px;text-align:left;text-decoration:underline}
@@ -60,15 +59,19 @@ html[data-app-theme="dark"] .cal-receipts > .cal-receipt {background:#263643;col
 [data-app-theme=dark] .family-calendar{--cal-heading-bg:#354650}
 [data-app-theme=dark] .family-calendar .cal-day-heading{color:#e8f1f6}
 
-.reference-chip{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:2px 8px;background:var(--surface,#faf7fb);color:var(--text,#58455e);font-size:13px}
-.reference-chip button,.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
+.reference-chip{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:0 8px;font-size:13px;line-height:1.4}
+.reference-chip .reference-mode,.reference-chip .reference-name{border-radius:999px;padding:4px 10px}
+.reference-chip .reference-mode{flex:none;background:#E7F0F7;color:#48799D}
+.reference-chip .reference-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#FAEEF4;color:#A5617D}
+.reference-chip .reference-clear{flex:0 0 44px;height:44px;display:grid;place-items:center;border:0;background:transparent;color:#775769;padding:0;text-decoration:none;font:20px/1 system-ui}
+.reference-clear:focus-visible{outline:2px solid currentColor;outline-offset:-4px;border-radius:50%}
+.world-reference button{min-height:44px;padding:0 .5rem;text-decoration:underline}
 .an-root .an-branch-active .an-branch-dock>.an-source-return{grid-row:3}
 .chat-draft-row{display:flex;align-items:flex-start}
 .chat-draft-row .island-input{flex:1;min-width:0}
 .chat-draft-row .reference-entry{flex:none;align-self:center;margin-right:4px;padding:0 8px;min-height:44px;font:inherit;font-size:13px;color:var(--an-berry-ink,#412331)}
 .reference-entry:focus-visible{outline:2px solid currentColor;outline-offset:-2px;border-radius:8px}
 .an-root .an-quick-open .chat-draft-row{filter:blur(5px)}
-.reference-chip span{min-width:0;overflow-wrap:anywhere}
 .world-reference select{max-width:100%;width:100%;min-height:44px;padding:0 .5rem;border:1px solid #c4d9e8;border-radius:10px;color:inherit;background:var(--c-surface,#fff)}
 .world-reference{padding:.4rem 0}
 

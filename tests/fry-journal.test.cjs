@@ -54,6 +54,31 @@ test('每日状态确定性、连续增长、回填、短句与历史快照',asy
     assert.equal(J.snapshot(b,'2026-10-31').weight,null);await t.write({op:'rules',revision:b.revision,day:'2026-12-02',patch:{weight:30,nest:'水晶瓶'}});
     const e=(await t.book()).entries[0];assert.deepEqual(e.snapshot,s);await t.write({op:'correct',id:a.id,rev:e.rev,patch:{weight:13.22}});assert.equal((await t.book()).entries[0].snapshot.weight,13.2);
 });
+test('尾长保留原始精度，新增记录、更正和保险柜往返均不重算旧篇',async()=>{
+    const t=await env();
+    const old=await t.write(create);
+    const previous=(await t.book()).entries[0];
+    const later='2026-12-08';
+    await t.write({op:'rules',revision:(await t.book()).revision,day:later,patch:{length:6.4157}});
+    const fresh=await t.write({...create,day:later});
+    let book=await t.book();
+    assert.equal(book.rules.at(-1).patch.length,6.4157);
+    const current=book.entries.find(e=>e.id===fresh.id);
+    assert.equal(current.snapshot.length,6.4157);
+    await t.write({op:'correct',id:fresh.id,rev:current.rev,patch:{weight:178.26}});
+    book=await t.book();
+    assert.equal(book.entries[1].snapshot.weight,178.3);
+    assert.equal(book.entries[1].snapshot.length,6.4157);
+    await t.write({op:'correct',id:fresh.id,rev:book.entries[1].rev,patch:{length:6.41}});
+    book=await t.book();
+    assert.equal(book.entries[1].snapshot.length,6.41);
+    assert.deepEqual(book.entries.find(e=>e.id===old.id),previous);
+    assert.equal(previous.snapshot.length,6.4);
+    const dst=await env(), archive=await t.api.backup(pass);
+    const plan=await dst.api.preflight(await dst.api.decrypt(archive.text,pass));
+    await dst.api.restore(plan,pass,{planDigest:plan.planDigest});
+    assert.deepEqual(await dst.book(),book);
+});
 test('主线本机工具、角色权限、明确请求、读取分页、拒绝跨线和停止门禁',async()=>{
     const t=await env(),ctx={world:'main',owner,today:day,source:'u1',text:'帮我在成长手札写下今天的留言',current:()=>true},sg=new AbortController().signal;
     const call=(c,n,a)=>FryChat.execute(t.db,c,'fry_journal_'+n,a,sg);
