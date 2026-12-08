@@ -84,8 +84,9 @@
       <div class="page-scroll">
         <template v-if="view==='study'"><p class="room-note">🐙：八只手都在帮你整理回忆！</p>
           <button type="button" class="calendar-feature" aria-label="打开夫妻日历" @click="$emit('entry','calendar')">
-            <span class="calendar-heading">夫妻日历<span aria-hidden="true" v-html="icon('right')"></span></span>
-            <img class="calendar-heart" src="assets/images/study/rain-fire-heart.png" width="480" height="442" alt="">
+            <img class="calendar-heart" src="assets/images/study/rain-fire-imprint.png" width="480" height="442" alt="">
+            <span class="calendar-heading">夫妻日历</span>
+            <span class="an-row-arrow" aria-hidden="true" v-html="icon('right')"></span>
           </button>
           <div class="planned-list"><template v-for="item in studyItems" :key="item[1]"><button v-if="item[0]!=='letter'" class="planned-item archive-study-entry" type="button" @click="$emit('entry',item[0]==='album'?'shells':'fry')"><span class="an-planned-icon" v-html="icon(item[0])"></span><h3>{{ item[1] }}</h3><span class="an-row-arrow" v-html="icon('right')"></span></button><article v-else class="planned-item" :aria-label="item[1]+'，未开放'"><span class="an-planned-icon" v-html="icon(item[0])"></span><h3>{{ item[1] }}</h3><span class="unavailable">未开放</span></article></template><button type="button" class="planned-item archive-study-entry" @click="$emit('entry','cabinet')"><span class="an-planned-icon" v-html="icon('cabinet')"></span><h3>档案柜</h3><span class="an-row-arrow" v-html="icon('right')"></span></button></div>
         </template>

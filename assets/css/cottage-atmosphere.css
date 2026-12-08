@@ -351,13 +351,13 @@
 .an-residence-page.worlds .room-note{color:#715982}
 .an-residence-page.secret .room-note{color:#756259}
 .an-residence-page .calendar-feature{
-    width:100%;min-height:158px;display:flex;align-items:center;justify-content:space-between;gap:12px;
-    margin:0 0 15px;padding:12px clamp(18px,5vw,32px);border:1px solid #c9dce9;border-radius:22px;
-    background:#EAF2F8;box-shadow:inset 0 1px #ffffffb3;text-align:left;
+    width:100%;min-height:190px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
+    column-gap:clamp(16px,5vw,24px);margin:0 0 15px;padding:18px;border:1px solid #bdd6e8;border-radius:22px;
+    background:#EAF2F8;box-shadow:inset 0 1px #fff;text-align:left;
 }
-.an-residence-page .calendar-heading{display:inline-flex;align-items:center;gap:6px;font:600 21px/1.5 var(--ui-font);color:#293E50}
-.an-residence-page .calendar-heading svg{width:15px;height:15px;color:#68849b}
-.an-residence-page .calendar-heart{width:clamp(105px,32vw,150px);height:auto;display:block;object-fit:contain}
+.an-residence-page .calendar-heading{font:600 21px/1.5 var(--ui-font);color:#293E50}
+.an-residence-page .calendar-heart{display:block;width:clamp(64px,20vw,80px);height:auto}
+.an-residence-page .calendar-feature>.an-row-arrow svg{width:16px;height:16px;color:#68849b}
 .an-residence-page .unavailable{display:inline-flex;align-items:center;justify-content:center;background:#fff9;color:#617489;border:1px solid #b7d0e1;border-radius:99px;padding:4px 9px;font-size:11px;line-height:1.5;white-space:nowrap}
 .an-residence-page .planned-list{gap:11px}
 .an-residence-page .planned-item{grid-template-columns:30px minmax(0,1fr) auto;min-height:82px;padding:15px;border-radius:18px;background:#fffdfefa;border-color:#d7e4ee;gap:10px;box-shadow:none}
@@ -399,7 +399,7 @@
 .an-residence-page .sheet-heading h2,.an-navigation .sheet-heading h2,.an-root .scene-sheet .sheet-heading h2,.an-quick-panel .sheet-heading h2{font-family:var(--ui-font);letter-spacing:0}
 @media(max-width:350px){.an-residence-page .page-scroll{padding-inline:15px}
 .an-residence-page .planned-item{padding:14px 12px}
-.an-residence-page .calendar-feature{min-height:140px}}
+.an-residence-page .calendar-feature{padding:15px;min-height:187px}}
 /* Parameters from final-polish.css */
 .an-navigation{background:#FEFAFB}
 .an-navigation .nav-room{display:grid;grid-template-columns:34px minmax(0,1fr) 14px;align-items:center;column-gap:12px;box-sizing:border-box;height:116px;min-height:116px;padding:18px 15px;border:1px solid #e7ccd8;border-radius:20px;background:linear-gradient(120deg,#FAEEF4,#fff7fb 58%,#E7F0F7);color:#412331;box-shadow:inset 0 1px #fff}
