@@ -171,7 +171,7 @@ const app = createApp({
         ActionConfirmModal,
         ActiveToolEditorModal,
         AddCharacterModal,
-        AppNavigation,
+        AppNavigation, WeatherMeter: window.ShoreWeatherMeter,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
         FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-4')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
@@ -582,6 +582,7 @@ const app = createApp({
             reasoningEffort: '',
             stream: true,
             activeToolAggressiveness: 'adaptive',
+            weatherCity: null,
             realTimePreference: { ...realTimeClock.defaults },
 
             useCharacterBackground: true,
@@ -1692,6 +1693,26 @@ const app = createApp({
             await setStoredValue('characters', unwrapForStorage(characters.value), { clone: false });
         };
 
+        const outdoorState = reactive({city:ShoreOutdoorWeather.presets[0],reading:null,loading:false,failed:false});
+        const outdoorService = ShoreOutdoorWeather.create(outdoorState, {
+            getItem: key => localStorage.getItem(key), setItem: (key,value) => localStorage.setItem(key,value)
+        });
+        const weatherSaving = ref(false);
+        async function chooseWeatherCity(city) {
+            if (!_initComplete || weatherSaving.value) return;
+            weatherSaving.value = true;
+            const previous=settings.weatherCity;
+            settings.weatherCity={name:city.name,lat:city.lat,lon:city.lon};
+            try {
+                if (!await saveGeneralSettingsNow()) throw Error('City preference not saved');
+                outdoorService.select(settings.weatherCity);
+                void outdoorService.refresh();
+            } catch (_) {
+                settings.weatherCity=previous;
+                showToast('未能保存天气城市，请重试','warning');
+            } finally {weatherSaving.value=false;}
+        }
+        const resumeWeather = () => {if (!document.hidden && _initComplete) void outdoorService.refresh();};
         const saveRealTimePreference = async () => {
             if (!_initComplete || realTimeSaving.value) return;
             const preference = realTimeClock.normalizePreference({ version: 1, ...realTimeDraft });
@@ -3581,7 +3602,8 @@ const app = createApp({
             const committed=await RPHubStorage.saveGeneralSettings(settings,preserveChannel,(provider,prior,next)=>
                 configuredCapacityEndpoint(prior,provider)===configuredCapacityEndpoint(next,provider) &&
                 configuredCapacityKey(prior,provider)===configuredCapacityKey(next,provider));
-            if(!committed || !wroteOwnChannel)return;
+            if(!committed)return false;
+            if(!wroteOwnChannel)return true;
             lastSavedChannel=channelIdentity(committed);
             const actual=committed.recallChannelLimits;
             if(actual && previous===settings.recallChannelLimits && JSON.stringify(previous)!==JSON.stringify(actual)){
@@ -3590,6 +3612,7 @@ const app = createApp({
                 settings.recallChannelLimits=actual;
                 if(clean)resetCapacityDraft();
             }
+            return true;
         }
         const makeCapacityRoute = (provider,endpoint,key) => ({
             provider,endpoint,key,scope:profileFor(provider)?.scope || generateUUID(),metadata:new Map(),metadataAt:0,samples:new Map(),generation:0
@@ -5414,7 +5437,11 @@ const app = createApp({
                     mapRequestMessages: async (outgoing,attempt,tools) => {
                         if(attempt>1)assemblyStart=performance.now();
                         pendingReceipt=null; measurement=null; liveWorldPicks=[];
-                        const timed=mapRequestMessages(outgoing,attempt);
+                        let timed=mapRequestMessages(outgoing,attempt);
+                        if (!proactive && !mailbox && !worldDiscussion && requestBranch===STORY_BRANCH_MAIN_ID && sameScope() && !requestSignal.aborted) {
+                            const environment=outdoorService.context();
+                            if(environment) timed=withWorldInstruction(timed,'<rphub_outdoor_weather>'+environment+'</rphub_outdoor_weather>');
+                        }
                         if(!worldDiscussion || !recallTurn.enabled) {
                             if(capacity?.current())measurement=capacity.measure(timed,tools);
                             return timed;
@@ -8970,6 +8997,9 @@ const app = createApp({
 
             // 初始化守卫解除：此后 saveData 才允许写入 user / memorySettings
             _initComplete = true;
+            outdoorService.select(settings.weatherCity);
+            resumeWeather();
+            document.addEventListener('visibilitychange',resumeWeather);
 
             // Restore Last Active Session
             if (lastActiveCharacterId.value !== null && characters.value[lastActiveCharacterId.value]) {
@@ -9079,6 +9109,7 @@ const app = createApp({
         }));
 
         onBeforeUnmount(() => {
+            document.removeEventListener('visibilitychange',resumeWeather);
             cottageController?.destroy();
             document.removeEventListener('visibilitychange', handleProactiveVisibility);
             window.removeEventListener('pageshow', handleProactivePageShow);
@@ -9673,6 +9704,7 @@ const app = createApp({
             showActiveToolEditor,
             showExportModal, exportItems, selectedExportIndices, openFullLocalBackup, // Export Modal
             showContextViewerModal, lastContextMessages, lastTriggeredWorldInfos, lastRealTimeRequest,
+            outdoorState, outdoorService, weatherSaving, chooseWeatherCity,
             realTimeDraft, realTimeSaving, realTimeSettingsStatus, realTimeNeedsFallback, saveRealTimePreference,
             externalRealTime, setExternalRealTime, formatRealTimeHeading, formatRealTimeHeadingZone,
             lastContextTotalLength, // Context Viewer

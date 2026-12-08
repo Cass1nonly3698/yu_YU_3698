@@ -61,6 +61,7 @@
         <section ref="panel" id="app-navigation-panel" class="an-navigation drawer" role="dialog" aria-modal="true" aria-label="岸的一级导航" tabindex="-1">
           <button type="button" class="icon-button close-drawer" @click="$emit('close')" aria-label="收起导航" v-html="residenceIcon('close')"></button>
           <header class="drawer-brand"><h1>岸</h1><p>Home sweet home ♡</p></header>
+          <slot></slot>
           <nav class="room-navigation" aria-label="四个生活空间">
             <button v-for="r in residenceRooms" :key="r.view" type="button" :class="['nav-room',r.id]" :aria-current="r.view===currentView?'page':null" @click="selectView(r.view)">
               <span class="nav-icon-slot" aria-hidden="true" v-html="residenceIcon(r.icon,'nav-main-icon')"></span><span class="nav-copy"><h2>{{ r.name }}</h2><p>{{ r.sub }}</p></span><span class="an-nav-arrow" v-html="residenceIcon('right','chevron')"></span>
