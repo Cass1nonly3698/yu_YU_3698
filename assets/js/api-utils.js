@@ -101,6 +101,7 @@
                 signal: controller.signal
             });
             touch();
+            options.onHttpStatus?.(response.status);
             if (!response.ok) {
                 const text = await response.text();
                 let payload;
@@ -133,7 +134,9 @@
 
     const requestChatCompletionOnce = async (options, attempt) => {
         const startedAt = Date.now();
-        const logResponse = options.logResponse || options.replyInTool;
+        const diagnostic = options.toolReplyDiagnostic;
+        const logResponse = !diagnostic && (options.logResponse || options.replyInTool);
+        let httpStatus = null;
         let rawResponse = '';
         let streamResponse = null;
         const result = { content: '', reasoning: '', toolCalls: [], assistantMessage: null, usage: null, finishReason: null, isStream: false };
@@ -305,7 +308,7 @@
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
             const mapped = options.mapRequestMessages?.(options.messages, attempt, tools);
             const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
-            return await withApiResponse({ ...options, onErrorResponse: text => {
+            return await withApiResponse({ ...options, onHttpStatus: status => { httpStatus = status; }, onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
             }, body: {
                 model: options.model, messages, temperature: options.temperature,
@@ -404,6 +407,21 @@
             failure = error;
             throw error;
         } finally {
+            if (diagnostic) {
+                const reasons = ['stop', 'length', 'tool_calls', 'function_call', 'content_filter'];
+                const toolCalls = Array.from(calls.values());
+                const visibleChars = diagnostic.visibleLength(result.content);
+                console.info('[工具续答诊断]', {
+                    depth: diagnostic.depth, closing: diagnostic.closing, attempt, httpStatus,
+                    stream: result.isStream, replyInTool: !!options.replyInTool,
+                    outcome: failure ? 'error' : result.toolCalls.length ? 'tools' : visibleChars ? 'visible' : 'no_visible_body',
+                    finish: reasons.includes(result.finishReason) ? result.finishReason : (result.finishReason ? 'other' : 'missing'),
+                    receivedPayload, toolCount: toolCalls.length, missingIdCount: toolCalls.filter(call => !call.id).length,
+                    replyToolCount: toolCalls.filter(call => call.function.name === replyTool.function.name).length,
+                    contentChars: result.content.length, visibleChars,
+                    reasoningChars: result.reasoning.length, refusalSeen: !!refusal.trim()
+                });
+            }
             if (logResponse) console.info(options.logResponse ? '[模型输出][最新一次]' : '[Gemini抗截断]', {
                 模型: options.model, 次数: attempt, 结果: failure ? failure.message : '成功',
                 响应体: rawResponse || (streamResponse ? JSON.stringify(streamResponse) : '')
