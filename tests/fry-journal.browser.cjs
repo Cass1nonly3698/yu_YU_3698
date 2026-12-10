@@ -28,10 +28,10 @@ const assert=require('node:assert/strict');
     await page.locator('.fry-dashboard').waitFor();assert.equal((await book()).entries[0].snapshot.weight,null);
     await page.getByText('整理本篇').click();await page.getByRole('button',{name:'更正快照'}).click();await page.getByLabel(/小胖鱼体重/).fill('11.4');await page.getByRole('button',{name:'保存',exact:true}).click();
     await page.locator('.fry-dashboard').getByText('11.4 g').waitFor();
-    await go('chat');const api='https://fry-mock.invalid';const packets=[];let pending=null,receipt;
+    await go('chat');const api='https://fry-mock.invalid';const packets=[];let pending=null,receipt; const following=[];
     await context.route(api+'/**',route=>{
         if(!route.request().url().endsWith('/chat/completions'))return route.fulfill({json:{data:[]}});
-        const body=route.request().postDataJSON();packets.push(body);const call=pending;pending=null;
+        const body=route.request().postDataJSON();packets.push(body);const call=pending;pending=following.shift();
         const result=body.messages.findLast(m=>m.role==='tool'&&m.tool_call_id?.startsWith('fake-'));
         if(result)receipt=JSON.parse(result.content);
         const message=call?{role:'assistant',content:null,tool_calls:[{id:'fake-'+packets.length,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:{role:'assistant',content:'合成应答'};
@@ -56,6 +56,21 @@ const assert=require('node:assert/strict');
     assert.match(receipt.results[0].status,/未重复/);assert.equal((await book()).entries.length,2);
     await page.evaluate(()=>{const put=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(v,k){if(k===FryJournal.key){IDBObjectStore.prototype.put=put;throw Error('合成写入失败');}return put.apply(this,arguments);};});
     await send('今天的成长手札请再写一篇。',w,{action:'create',text:'失败测试'});assert.equal(receipt.status,'error');assert.equal((await book()).entries.length,2);
+    // Replay a prior offer followed by a direct role-play invitation through both tool turns.
+    await appEval(page,a=>a.chatHistory.push({id:crypto.randomUUID(),role:'assistant',content:'等我回家，我想给遂遂记一篇手札。'}));
+    const count=(await book()).entries.length;
+    following.push({name:w,args:{action:'create',text:'宝宝，爹地记得你今天的笑容。'}});
+    const start=packets.length;
+    await send('（我轻轻摇了摇拨浪鼓）爹地，快把成长手札翻开给咱家宝宝记上值得珍藏的一笔吧！',read,{});
+    assert.ok(packets.length>=start+3);
+    for(const packet of packets.slice(start,start+2)){
+        const schema=packet.tools.find(t=>t.function.name===w).function.parameters;
+        assert.deepEqual(schema.properties.action.enum,['create']);
+        assert.ok(!schema.properties.weight&&!schema.properties.note);
+    }
+    assert.equal(receipt.status,'ok',JSON.stringify(receipt));
+    const after=await book();assert.equal(after.entries.length,count+1);
+    const note=after.entries.find(e=>e.notes.some(n=>n.text==='宝宝，爹地记得你今天的笑容。')).notes[0];assert.equal(note.by,'dad');
     const off=await send('平行世界里的遂遂也有自己的手札。');assert.ok(!off.tools?.some(t=>t.function.name===read));
     await appEval(page,a=>a.switchStoryBranch('side'));const branch=await send('查成长手札');assert.ok(!branch.tools?.some(t=>t.function.name===read));await go('fry');await page.getByText(/回到主线后/).waitFor();assert.equal(await page.locator('.fry-note').count(),0);
     assert.deepEqual(errors,[]);console.log('PASS 实际书房入口、手札手写补录、日历原日定位、主线原生工具发包及续答、按需读取、共同写入、失败回执、番外隔离');

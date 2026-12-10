@@ -91,6 +91,28 @@ test('主线本机工具、角色权限、明确请求、读取分页、拒绝�
     await assert.rejects(call({...ctx,text:'更新成长手札鱼窝'},'write',{action:'state',nest:'深海'}),/确认/);
     await assert.rejects(call({...ctx,current:()=>false},'find',{}),/主线/);
 });
+test('同一段当轮发言决定写工具与执行权限，查阅及无关剧情仅可读',async()=>{
+    const t=await env(),sg=new AbortController().signal,source='natural';
+    const ctx={world:'main',owner,today:day,source,current:()=>true};
+    const offered=text=>FryChat.toolsFor(text).find(t=>t.callName==='fry_journal_write')?.definition.function.parameters.properties.action.enum||[];
+    const write=(text,args,overrides={})=>FryChat.execute(t.db,{...ctx,text,...overrides},'fry_journal_write',args,sg);
+    const line='（我轻轻摇了摇拨浪鼓）爹地，快把成长手札翻开给咱家宝宝记上值得珍藏的一笔吧！';
+    for(const wording of [line,'（我把奶瓶放下）祁煜，拿出手札，把刚才那个瞬间记下来吧。',
+        '爹地，给咱们宝宝留两句吧。','亲爱的，打开手札，给小鱼添几句吧！']){
+        assert.ok(FryChat.relevant(wording));assert.deepEqual(offered(wording),['create']);
+    }
+    for(const wording of ['老公，快把成长手札拿出来看看你上次记下的一笔。','老公，把手札拿出来，我自己来写。','把手札拿出来，等明天再记上。',
+        '如果方便，快把手札拿出来记上一笔','她说：“快把手札拿出来记上。”','快把成长手札拿出来，别给宝宝记上。','老公，拿出宝宝的成长记录。','宝宝好可爱。']){
+        assert.equal(offered(wording).length,0);await assert.rejects(write(wording,{action:'create',text:'跳过'}));
+    }
+    for(const op of ['state','edit','correct','remove','append'])await assert.rejects(write(line,{action:op,weight:178}));
+    await assert.rejects(write(line,{action:'create',day:'2020-01-01',text:'历史'}));
+    await assert.rejects(write(line,{action:'create',text:'跨线'},{world:'side'}));
+    const args={action:'create',text:'今天，爹地听见你的笑声。'};
+    await write(line,args);await write(line,{...args,text:'模拟重新生成'});
+    const book=await t.book();assert.equal(book.entries.length,1);assert.equal(book.entries[0].notes[0].by,'dad');
+    assert.equal(book.entries[0].notes[0].text,args.text);
+});
 test('图文独立保留、精确归属、密文、预检、旧库兼容、回退版双向恢复、中断恢复与回滚',async()=>{
     const src=await env(),d=await src.write(create);
     const raw=new Uint8Array([137,80,78,71,13,10,26,10,42]),hash=await S.digest(raw);

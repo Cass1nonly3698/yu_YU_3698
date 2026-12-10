@@ -10,6 +10,45 @@
     const record=tool('fry_journal_write','写成长手札','仅按当轮明确请求落笔。新增或补留言只能写爹地自己的原文。修改需先查询 entry、note 和 rev；更正快照用 correct，更新某天起的状态用 state。只按工具实际返回确认结果。',
         {action:{type:'string',enum:['create','append','edit','correct','state']},entry:string,note:string,rev:integer,day:string,text:string,weight:{type:'number'},length:{type:'number'},tint:string,nest:string,toy:string},['action']);
     const relevant=text=>/手札|成长日记|成长记录|遂遂|小小鱼|小胖鱼|小尾巴|阿贝贝|神力检查/.test(text);
+    const explicitVerb=/记下|写下|记录|补记|补写|补充|留言|写进|写入|写.{0,10}(?:日记|一篇|手札)|(?:手札|日记).{0,8}写|记.{0,8}手札|改为|修改|更正|纠正|更新/;
+    const explicitAddress=/(?:请|麻烦你|帮我|帮遂遂|你(?:来|给|帮|把|在)|爹地(?:来|给|帮)|咱们来|我们来).{0,32}(?:写|记|补|留言)|^(?:给(?:宝宝|遂遂|小鱼).{0,10}(?:留言|写|记)|在.{0,10}(?:手札|日记).{0,10}(?:写|补)|写(?:下|一?篇|成长日记|成长手札)|记下|记录|补记|补写|补充|写进|写入|把.{0,35}(?:写|记|补))/;
+    function writeScope(text){
+        // Stage directions provide context, but never supply a spoken imperative.
+        const speech=text.replace(/（[^（）]*）|\([^()]*\)/gu,' ').trim();
+        const handover=/(?:推|递|放).{0,10}(?:面前|手边|手里)|等.{0,6}(?:落笔|提笔)/.test(text);
+        const maintenance=explicitVerb.test(text) && /改为|修改|更正|纠正|更新|调整|(?:记下|记录).{0,10}(?:实测|检查结果|体重|尾长|尾巴长度|鱼窝|伴彩)/.test(speech)
+            && (!handover || /(?:请|帮我|麻烦你).{0,24}(?:改为|修改|更正|纠正|更新)/.test(text))
+            && !/别.{0,4}(记|写|改)|不要.{0,5}(记|写|改)|假如|假设|开玩笑/.test(text);
+        const actions=maintenance?['edit','state','correct']:[];
+        const excluded=/假设|假如|如果|要是|开玩笑|[“”「」<>]|转述|(?:说过|他说|她说|梦里|梦中)|别.{0,10}(?:记|写|补)|不(?:要|用|必|想|能|会).{0,10}(?:记|写|补)|不写|不记|没让|算了|再说|改天|下次再|以后再|等.{0,12}再(?:写|记)|(?:回头|待会儿?|等会儿?|今晚|明天|后天).{0,10}(?:再写|再记|给.{0,6}(?:记|写))|(?:让我|由我|我自己|我来|她来|妈咪来)(?:来)?(?:记|写|补)/u;
+        if(excluded.test(text))return {actions:[]};
+        const reading=/翻(?:一下|看)|查(?:一查|一下|看)|找出|看看|读读|读给|念给|哪一页|记(?:下|录)了什么|写(?:下)?了什么|以便.{0,8}查阅/u;
+        if(reading.test(speech) && !/(?:再|然后|接着|并且)(?:给.{0,8})?(?:写|补|记上|记下|留言)/u.test(speech))return {actions:[]};
+        const legacy=!handover && explicitAddress.test(text) && explicitVerb.test(text) &&
+            !/(?:今晚|明天|后天|回头|等会儿?|待会儿?|以后|下次)(?:再|一起|来|给遂遂|给宝宝|我们|你|我|帮我|可以|要){0,4}(?:写|补写|记手札|留言)/u.test(speech);
+        if(legacy)return {actions:[...actions,'create','append']};
+
+        // A current request needs a family-journal target, an addressee/imperative and a writing verb.
+        const command=speech.replace(/^(?:老公|爹地|亲爱的|祁煜|爸爸)[，,、！!\s]*/u,'');
+        const target=/手札|成长(?:日记|记录)|(?:给|为)(?:咱们?|我们|咱家|咱们家)?(?:宝宝|遂遂|小鱼)/u;
+        const directed=/^(?:现在|快点?|赶紧|来|请|麻烦你|帮我|你来|你帮忙|你|咱们来|我们来){0,4}(?:把|将|给|为|在|拿出|翻开|打开|写|记|补|留|添)/u;
+        const inscription=/记(?:下|上|入|进|到|录)|(?:写|补)(?:下|上|入|进|到|写|记)|(?:写|记|留|补|添)[^。！？!?]{0,18}(?:一笔|一篇|几句|两句|手札|日记|留言)|留个言/u;
+        if(!target.test(command)||!directed.test(command)||!inscription.test(command.replace(/成长记录/g,'手札'))||
+            /要不要|是不是|记得|是否|还是|或者|以后|回头|待会|等会|明天|后天|今晚再|也许|可能|已经|写过|记过|问问|说说|聊聊|告诉|什么意思|[？?]/u.test(command))return {actions};
+        const action=/补写|补记|补上|补充|(?:这篇|本篇).{0,12}(?:留言|几句)/u.test(command)?'append':'create';
+        return {actions:[action],direct:action};
+    }
+    function toolsFor(text){
+        const {actions,direct}=writeScope(text);
+        if(!actions.length)return [find];
+        const fn=record.definition.function,p=fn.parameters;
+        const properties=direct ? {text:p.properties.text,day:p.properties.day} : {...p.properties};
+        if(direct==='append')Object.assign(properties,{entry:p.properties.entry,rev:p.properties.rev});
+        properties.action={...p.properties.action,enum:actions};
+        const required=direct ? ['action','text',...(direct==='append'?['entry','rev']:[])] : p.required;
+        const parameters={...p,properties,required};
+        return [find,{...record,definition:{...record.definition,function:{...fn,parameters}}}];
+    }
     // A relay may return the finished letter as a card even when native tools were requested.
     // Only an explicitly delimited plain-text note can be committed; never save or mount the card.
     function cardNote(html){
@@ -52,15 +91,15 @@
             });
             return {status:result.repeated?'本轮已记录，未重复写入':'已写入成长手札',entry:result.id,repeated:result.repeated};
         }
-        const handover=/(?:推|递|放).{0,10}(?:面前|手边|手里)|等.{0,6}(?:落笔|提笔)/.test(text);
-        if(handover && !/(?:请|帮我|麻烦你).{0,24}(?:改为|修改|更正|纠正|更新)/.test(text))
-            throw Error('当前没有明确的写入操作');
-        if(['create','append'].includes(args.action) &&
-            (/假设|假如|如果|要是|开玩笑|别写|不写|不想写|没让|(?:改天|下次|以后|回头|待会儿?|等会儿?|今晚|明天|后天)(?:再|一起|来|给遂遂|给宝宝|我们|你|我|帮我|可以|要){0,4}(?:写|补写|记手札|留言)|等.{0,8}再写/.test(text) ||
-            !/(?:请|麻烦你|帮我|帮遂遂|你(?:来|给|帮|把|在)|爹地(?:来|给|帮)|咱们来|我们来).{0,32}(?:写|记|补|留言)|^(?:给(?:宝宝|遂遂|小鱼).{0,10}(?:留言|写|记)|在.{0,10}(?:手札|日记).{0,10}(?:写|补)|写(?:下|一?篇|成长日记|成长手札)|记下|记录|补记|补写|补充|写进|写入|把.{0,35}(?:写|记|补))/.test(text)))
-            throw Error('当前没有明确的落笔邀请');
-        if(!/(记下|写下|记录|补记|补写|补充|留言|写进|写入|写.{0,10}(?:日记|一篇|手札)|(?:手札|日记).{0,8}写|记.{0,8}手札|改为|修改|更正|纠正|更新)/.test(text)||/别.{0,4}(记|写|改)|不要.{0,5}(记|写|改)|假如|假设|开玩笑/.test(text))throw Error('当轮没有明确要求写入手札');
-        const op=args.action,day=args.day||ctx.today;
+        const scope=writeScope(text),op=args.action,day=args.day||ctx.today;
+        if(!scope.actions.includes(op))throw Error('当轮没有明确授权此项手札操作');
+        if(scope.direct){
+            if(day!==ctx.today || Object.keys(args).some(k=>!['action','day','text','entry','rev'].includes(k)) ||
+                typeof args.text!=='string' || !args.text.trim() || /<[^>]+>/.test(args.text))
+                throw Error('本次邀请只允许写当天的爹地留言');
+            if(op==='append' && !book.entries.some(e=>e.id===args.entry && e.day===day))
+                throw Error('请先核对当天要补写的篇目');
+        }
         if(!J.date(day))throw Error('日期无效');
         let a;
         if(['state','correct'].includes(op)){
@@ -71,9 +110,9 @@
         if(!['create','append','edit','state','correct'].includes(op))throw Error('未知记录操作');
         if(['append','edit','correct'].includes(op)&&!args.entry)throw Error('请先查询要补写的日记');
         if(op==='create'&&args.entry)throw Error('新增日记不指定原篇');
-        const request=JSON.stringify([ctx.source,op,args.entry||'',args.note||'']);
+        const request=scope.direct ? JSON.stringify([ctx.source,'journal-direct']) : JSON.stringify([ctx.source,op,args.entry||'',args.note||'']);
         const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,request},a);
         return {status:result.repeated?'本轮已记录，未重复写入':'已写入成长手札',entry:result.id};
     }
-    root.FryChat={relevant,cardNote,tools:[find,record],execute};
+    root.FryChat={relevant:text=>relevant(text)||!!writeScope(text).direct,toolsFor,cardNote,tools:[find,record],execute};
 })(globalThis);
