@@ -87,31 +87,51 @@ test('主线本机工具、角色权限、明确请求、读取分页、拒绝�
     const res=await call(ctx,'find',{entry:a.entry});assert.equal(res.next,2000);
     assert.equal((await call(ctx,'find',{entry:a.entry,offset:2000})).next,null);
     await assert.rejects(call({...ctx,world:'side'},'find',{}),/主线/);
-    await assert.rejects(call({...ctx,text:'假如今天写日记'},'write',{action:'create',text:'跳过'}),/明确/);
+    await assert.rejects(call({...ctx,text:'假如今天写日记'},'write',{action:'correct',weight:12}),/明确/);
     await assert.rejects(call({...ctx,text:'更新成长手札鱼窝'},'write',{action:'state',nest:'深海'}),/确认/);
     await assert.rejects(call({...ctx,current:()=>false},'find',{}),/主线/);
 });
-test('同一段当轮发言决定写工具与执行权限，查阅及无关剧情仅可读',async()=>{
-    const t=await env(),sg=new AbortController().signal,source='natural';
-    const ctx={world:'main',owner,today:day,source,current:()=>true};
-    const offered=text=>FryChat.toolsFor(text).find(t=>t.callName==='fry_journal_write')?.definition.function.parameters.properties.action.enum||[];
-    const write=(text,args,overrides={})=>FryChat.execute(t.db,{...ctx,text,...overrides},'fry_journal_write',args,sg);
-    const line='（我轻轻摇了摇拨浪鼓）爹地，快把成长手札翻开给咱家宝宝记上值得珍藏的一笔吧！';
-    for(const wording of [line,'（我把奶瓶放下）祁煜，拿出手札，把刚才那个瞬间记下来吧。',
-        '爹地，给咱们宝宝留两句吧。','亲爱的，打开手札，给小鱼添几句吧！']){
-        assert.ok(FryChat.relevant(wording));assert.deepEqual(offered(wording),['create']);
+test('普通主线始终只给语义新增及补写权限；重试、撤销、旧回执和后续修改冲突',async()=>{
+    const t=await env(),signal=new AbortController().signal;
+    const write=(source,args)=>FryChat.execute(t.db,{world:'main',owner,today:day,source,text:'嗯。',current:()=>true},'fry_journal_write',args,signal);
+    for(const text of ['嗯。','（把笔放进他的手心）','干嘛不写','只想聊一会','今天先不写。']){
+        const tools=FryChat.toolsFor(text);assert.deepEqual(tools.map(t=>t.callName),['fry_journal_find','fry_journal_write']);
+        assert.deepEqual(tools[1].definition.function.parameters.properties.action.enum,['create','append']);
     }
-    for(const wording of ['老公，快把成长手札拿出来看看你上次记下的一笔。','老公，把手札拿出来，我自己来写。','把手札拿出来，等明天再记上。',
-        '如果方便，快把手札拿出来记上一笔','她说：“快把手札拿出来记上。”','快把成长手札拿出来，别给宝宝记上。','老公，拿出宝宝的成长记录。','宝宝好可爱。']){
-        assert.equal(offered(wording).length,0);await assert.rejects(write(wording,{action:'create',text:'跳过'}));
+    for(const action of ['state','edit','correct','remove','undo-dad'])await assert.rejects(write('x',{action,weight:12}));
+    const args={action:'create',text:'爹地的记录'};
+    await assert.rejects(write('x',{...args,by:'mom'}));
+    await assert.rejects(write('x',{...args,day:'2020-01-01'}));
+    const future=await t.write({...create,day:'2099-04-01'});
+    for(const fields of [{},{day:'2099-04-01'}]){
+        await assert.rejects(write('x',{action:'append',entry:future.id,rev:1,text:'不能提前记',...fields}),/之后/);
     }
-    for(const op of ['state','edit','correct','remove','append'])await assert.rejects(write(line,{action:op,weight:178}));
-    await assert.rejects(write(line,{action:'create',day:'2020-01-01',text:'历史'}));
-    await assert.rejects(write(line,{action:'create',text:'跨线'},{world:'side'}));
-    const args={action:'create',text:'今天，爹地听见你的笑声。'};
-    await write(line,args);await write(line,{...args,text:'模拟重新生成'});
-    const book=await t.book();assert.equal(book.entries.length,1);assert.equal(book.entries[0].notes[0].by,'dad');
-    assert.equal(book.entries[0].notes[0].text,args.text);
+    await t.write({op:'remove',id:future.id,rev:1});
+    const mom=await t.write(create);
+    const a=await write('turn-a',{action:'append',text:'补一笔'});
+    assert.equal(a.entry,mom.id);
+    const initial=await t.book(); const receipt=initial.receipts.at(-1);
+    const undo={op:'undo-dad',rev:receipt.rev,id:receipt.entry,request:receipt.request};
+    await assert.rejects(t.write(undo,{by:'dad'}));
+    await t.write(undo);assert.deepEqual((await t.book()).entries[0].notes,initial.entries[0].notes.slice(0,1));
+    await assert.rejects(write('turn-a',args),/已撤销/);
+    const parallel=await Promise.all([write('turn-b',args),write('turn-b',args)]);
+    assert.equal(parallel.filter(r=>r.repeated).length,1);
+    await assert.rejects(write('turn-c',{action:'append',text:'猜篇目'}),/唯一/);
+    await assert.rejects(write('turn-c',{action:'append',entry:mom.id,rev:1,text:'旧版本'}),/新留言/);
+    const r=(await t.book()).receipts.at(-1);
+    await t.write({op:'append',id:r.entry,rev:r.rev,text:'妈咪后来补写'});
+    await assert.rejects(t.write({op:'undo-dad',id:r.entry,rev:r.rev,request:r.request}),/新留言|后续修改/);
+    await t.write(create,{by:'dad',request:JSON.stringify(['old','journal-invitation'])});
+    assert.equal((await write('old',args)).repeated,true);
+    const file=await t.api.backup(pass),dst=await env(),plan=await dst.api.preflight(await dst.api.decrypt(file.text,pass));
+    await dst.api.restore(plan,pass,{planDigest:plan.planDigest});assert.deepEqual(await dst.book(),await t.book());
+    const rollback=await env(require(path.join(process.env.FRY_COMPAT_DIR,'rollback/full-backup.js')));
+    const oldPlan=await rollback.api.preflight(await rollback.api.decrypt(file.text,pass));
+    await rollback.api.restore(oldPlan,pass,{planDigest:oldPlan.planDigest});
+    assert.deepEqual(await rollback.book(),await t.book());
+    const again=await rollback.api.backup(pass);
+    assert.equal((await dst.api.preflight(await dst.api.decrypt(again.text,pass))).changes.length,0);
 });
 test('图文独立保留、精确归属、密文、预检、旧库兼容、回退版双向恢复、中断恢复与回滚',async()=>{
     const src=await env(),d=await src.write(create);

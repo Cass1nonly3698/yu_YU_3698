@@ -7,59 +7,108 @@
     }
     const find=tool('fry_journal_find','翻成长手札','按日期或关键词查主线成长记录。需要全文时用 entry 和 offset 分页。没有日记的日期可查看当天计算状态，不能据此推断剧情已发生。',
         {day:string,keyword:string,entry:string,offset:integer},[]);
-    const record=tool('fry_journal_write','写成长手札','仅按当轮明确请求落笔。新增或补留言只能写爹地自己的原文。修改需先查询 entry、note 和 rev；更正快照用 correct，更新某天起的状态用 state。只按工具实际返回确认结果。',
+    const record=tool('fry_journal_write','写成长手札','通读本轮和近期双方可见的主线剧情，结合动作、反问和此前约定判断是否已经同意写。分清是否书写与写哪些内容：已同意后商量取舍可跨多轮，只排除某段素材就略过那一段，无需重新确认；仍在商量时可先聊。实际落笔时调用 create 或 append 保存爹地亲笔纯文字，HTML卡片不能代替保存。取消、推迟、已换题、普通闲聊、仅提议将来写、梦境及番外不写。目标有歧义先问。日期以剧情所述那天为准。补写可指定 entry 和 rev，省略时仅可补该日唯一篇。只按执行回执确认成功。',
         {action:{type:'string',enum:['create','append','edit','correct','state']},entry:string,note:string,rev:integer,day:string,text:string,weight:{type:'number'},length:{type:'number'},tint:string,nest:string,toy:string},['action']);
     const relevant=text=>/手札|成长日记|成长记录|遂遂|小小鱼|小胖鱼|小尾巴|阿贝贝|神力检查/.test(text);
     const explicitVerb=/记下|写下|记录|补记|补写|补充|留言|写进|写入|写.{0,10}(?:日记|一篇|手札)|(?:手札|日记).{0,8}写|记.{0,8}手札|改为|修改|更正|纠正|更新/;
-    const explicitAddress=/(?:请|麻烦你|帮我|帮遂遂|你(?:来|给|帮|把|在)|爹地(?:来|给|帮)|咱们来|我们来).{0,32}(?:写|记|补|留言)|^(?:给(?:宝宝|遂遂|小鱼).{0,10}(?:留言|写|记)|在.{0,10}(?:手札|日记).{0,10}(?:写|补)|写(?:下|一?篇|成长日记|成长手札)|记下|记录|补记|补写|补充|写进|写入|把.{0,35}(?:写|记|补))/;
-    function writeScope(text){
+    function maintenanceAllowed(text){
         // Stage directions provide context, but never supply a spoken imperative.
         const speech=text.replace(/（[^（）]*）|\([^()]*\)/gu,' ').trim();
         const handover=/(?:推|递|放).{0,10}(?:面前|手边|手里)|等.{0,6}(?:落笔|提笔)/.test(text);
         const maintenance=explicitVerb.test(text) && /改为|修改|更正|纠正|更新|调整|(?:记下|记录).{0,10}(?:实测|检查结果|体重|尾长|尾巴长度|鱼窝|伴彩)/.test(speech)
             && (!handover || /(?:请|帮我|麻烦你).{0,24}(?:改为|修改|更正|纠正|更新)/.test(text))
             && !/别.{0,4}(记|写|改)|不要.{0,5}(记|写|改)|假如|假设|开玩笑/.test(text);
-        const actions=maintenance?['edit','state','correct']:[];
+        if(!maintenance)return false;
         const excluded=/假设|假如|如果|要是|开玩笑|[“”「」<>]|转述|(?:说过|他说|她说|梦里|梦中)|别.{0,10}(?:记|写|补)|不(?:要|用|必|想|能|会).{0,10}(?:记|写|补)|不写|不记|没让|算了|再说|改天|下次再|以后再|等.{0,12}再(?:写|记)|(?:回头|待会儿?|等会儿?|今晚|明天|后天).{0,10}(?:再写|再记|给.{0,6}(?:记|写))|(?:让我|由我|我自己|我来|她来|妈咪来)(?:来)?(?:记|写|补)/u;
-        if(excluded.test(text))return {actions:[]};
+        if(excluded.test(text))return false;
         const reading=/翻(?:一下|看)|查(?:一查|一下|看)|找出|看看|读读|读给|念给|哪一页|记(?:下|录)了什么|写(?:下)?了什么|以便.{0,8}查阅/u;
-        if(reading.test(speech) && !/(?:再|然后|接着|并且)(?:给.{0,8})?(?:写|补|记上|记下|留言)/u.test(speech))return {actions:[]};
-        const legacy=!handover && explicitAddress.test(text) && explicitVerb.test(text) &&
-            !/(?:今晚|明天|后天|回头|等会儿?|待会儿?|以后|下次)(?:再|一起|来|给遂遂|给宝宝|我们|你|我|帮我|可以|要){0,4}(?:写|补写|记手札|留言)/u.test(speech);
-        if(legacy)return {actions:[...actions,'create','append']};
-
-        // A current request needs a family-journal target, an addressee/imperative and a writing verb.
-        const command=speech.replace(/^(?:老公|爹地|亲爱的|祁煜|爸爸)[，,、！!\s]*/u,'');
-        const target=/手札|成长(?:日记|记录)|(?:给|为)(?:咱们?|我们|咱家|咱们家)?(?:宝宝|遂遂|小鱼)/u;
-        const directed=/^(?:现在|快点?|赶紧|来|请|麻烦你|帮我|你来|你帮忙|你|咱们来|我们来){0,4}(?:把|将|给|为|在|拿出|翻开|打开|写|记|补|留|添)/u;
-        const inscription=/记(?:下|上|入|进|到|录)|(?:写|补)(?:下|上|入|进|到|写|记)|(?:写|记|留|补|添)[^。！？!?]{0,18}(?:一笔|一篇|几句|两句|手札|日记|留言)|留个言/u;
-        if(!target.test(command)||!directed.test(command)||!inscription.test(command.replace(/成长记录/g,'手札'))||
-            /要不要|是不是|记得|是否|还是|或者|以后|回头|待会|等会|明天|后天|今晚再|也许|可能|已经|写过|记过|问问|说说|聊聊|告诉|什么意思|[？?]/u.test(command))return {actions};
-        const action=/补写|补记|补上|补充|(?:这篇|本篇).{0,12}(?:留言|几句)/u.test(command)?'append':'create';
-        return {actions:[action],direct:action};
+        if(reading.test(speech) && !/(?:再|然后|接着|并且)(?:给.{0,8})?(?:写|补|记上|记下|留言)/u.test(speech))return false;
+        return true;
     }
-    function toolsFor(text){
-        const {actions,direct}=writeScope(text);
-        if(!actions.length)return [find];
+    // Parse calendar literals, not intent. A yearless date can support a historical
+    // entry across New Year, but never generates a write or selects that date by itself.
+    function spokenDate(match, sent){
+        if(match.iso)return match.iso;
+        if(match.relative)return sent&&root.CoupleCalendar.shift(sent,match.relative.startsWith('前')?-2:-1);
+        const digits='〇一二三四五六七八九';
+        const arabic=s=>s.replace(/[零〇一二两三四五六七八九]/gu,c=>String(digits.indexOf(c==='零'?'〇':c==='两'?'二':c)));
+        function part(s){
+            const n=arabic(s);
+            if(!n.includes('十'))return Number(n);
+            const [tens,ones]=n.split('十');
+            return Number(tens||1)*10+Number(ones||0);
+        }
+        const md=String(part(match.month)).padStart(2,'0')+'-'+String(part(match.date)).padStart(2,'0');
+        if(match.year)return arabic(match.year)+'-'+md;
+        if(!sent)return null;
+        let year=Number(sent.slice(0,4));
+        if(match.yearWord==='去年')year--;
+        else if(match.yearWord==='明年')year++;
+        else if(!match.yearWord && md>sent.slice(5))year--;
+        return String(year).padStart(4,'0')+'-'+md;
+    }
+    const dateWords=/(?<iso>\b\d{4}-\d{2}-\d{2}\b)|(?:(?<year>\d{4}|[零〇一二三四五六七八九]{4})年|(?<yearWord>去年|今年|明年))?(?<month>\d{1,2}|[一二两三四五六七八九十]{1,2})月(?<date>\d{1,2}|[一二两三四五六七八九十]{1,3})[日号]|(?<relative>昨天|昨晚|昨日|前天|前晚|前日)/gu;
+    // Use original local send dates from visible mainline turns, never the generation,
+    // regeneration or retry clock. Only dates, not quoted dialogue, travel with a draft.
+    function dateContext(history,index,offWorld,messages){
+        const shown=new Map(),first=Math.max(0,index-15);
+        for(const message of messages){
+            if(message._classicMemory || !['user','assistant'].includes(message.role))continue;
+            for(const source of message._sourceIndexes||[])if(source>=first&&source<=index)shown.set(source,message);
+        }
+        function localDay(r){
+            for(const stamp of [r?.shellSentAt,r?.realTimeDisplay]){
+                const day=stamp?.localMinute?.slice(0,10);
+                if(J.date(day))return day;
+            }
+            return null;
+        }
+        const turnDay=localDay(history[index]);
+        const days=new Set(),sentDays=new Set(),dayRuns=[];
+        let unresolved=false;
+        for(let i=index;i>=first;i--){
+            const row=history[i];
+            if(!row || !['user','assistant'].includes(row.role) || row.worldDiscussion || offWorld(row))break;
+            if(i!==index&&!shown.has(i))continue;
+            const sent=localDay(row);
+            if(J.date(sent)){
+                days.add(sent);sentDays.add(sent);
+                if(dayRuns.at(-1)?.day===sent)dayRuns.at(-1).count++;
+                else dayRuns.push({day:sent,count:1});
+            }
+            if(typeof row.content==='string'){
+                const visible=shown.get(i)?.content;
+                if(typeof visible!=='string')continue;
+                const speech=root.RPHubUtils.parseCot(row.content).main
+                    .replace(/<!--[^]*?(?:-->|$)|`{3}[^]*?(?:`{3}|$)|<(script|style|html|ui_template_updates)\b[^>]*>[^]*?(?:<\/\1\s*>|$)|<[^>]*>/gi,' ');
+                for(const match of speech.matchAll(dateWords)){
+                    if(!visible.includes(match[0]))continue;
+                    const date=spokenDate(match.groups,sent);
+                    if(!J.date(date)||(turnDay&&date>turnDay)||days.size>=24){unresolved=true;continue;}
+                    days.add(date);
+                }
+            }
+        }
+        const anchor=J.date(turnDay)?turnDay:null;
+        const crossed=sentDays.size>1;
+        return {turnDay:anchor,days:[...days].filter(d=>!anchor||d<=anchor).sort(),crossed,unresolved,dayRuns:crossed?dayRuns:[]};
+    }
+    function toolsFor(text,dates){
+        const maintain=relevant(text)&&maintenanceAllowed(text);
         const fn=record.definition.function,p=fn.parameters;
-        const properties=direct ? {text:p.properties.text,day:p.properties.day} : {...p.properties};
-        if(direct==='append')Object.assign(properties,{entry:p.properties.entry,rev:p.properties.rev});
-        properties.action={...p.properties.action,enum:actions};
-        const required=direct ? ['action','text',...(direct==='append'?['entry','rev']:[])] : p.required;
-        const parameters={...p,properties,required};
-        return [find,{...record,definition:{...record.definition,function:{...fn,parameters}}}];
-    }
-    // A relay may return the finished letter as a card even when native tools were requested.
-    // Only an explicitly delimited plain-text note can be committed; never save or mount the card.
-    function cardNote(html){
-        if(typeof html!=='string' || !html.includes('<fry-dad-note>'))return null;
-        const template=document.createElement('template');
-        template.innerHTML=html;
-        const notes=template.content.querySelectorAll('fry-dad-note');
-        if(notes.length!==1 || notes[0].children.length || notes[0].attributes.length ||
-            notes[0].closest('pre,code,script,style,textarea,[hidden]'))return null;
-        if(!/<\/fry-dad-note>/i.test(html))return null;
-        return notes[0].textContent.trim() || null;
+        const properties=maintain ? {...p.properties} : {text:string,day:string,entry:string,rev:integer};
+        properties.action=maintain?p.properties.action:{type:'string',enum:['create','append']};
+        let description=fn.description;
+        if(dates){
+            if(dates.turnDay)description+=' 原消息本地日期 '+dates.turnDay+'。';
+            if(dates.crossed || dates.unresolved || dates.days.length>1 || !dates.turnDay)description+=' 可核对的日期：'+(dates.days.join('、')||'无')+'。须根据剧情明确选 day；日期有歧义、未来或不在列表中时先问，不得改填今天。';
+            if(dates.crossed&&dates.dayRuns?.length)description+=' 近期有时间记录的原话，从近到远依次为：'+dates.dayRuns.map(r=>r.day+' 的 '+r.count+' 条').join('、')+'。';
+        }
+        description+=(maintain?' 历史修改先查原文、作者与版本，成长数值只用用户确认的实测值。':'');
+        const write={...record,definition:{type:'function',function:{...fn,description,parameters:{
+            ...p,properties,required:maintain?['action']:['action','text']
+        }}}};
+        return [find,write];
     }
     function query(b,a,today){
         if(a.day&&!J.date(a.day))throw Error('日期无效');
@@ -74,6 +123,32 @@
         return {count:all.length,day:a.day||today,state:J.snapshot(b,a.day||today),next:offset+8<all.length?offset+8:null,
             entries:all.slice(offset,offset+8).map(e=>({id:e.id,day:e.day,rev:e.rev,preview:e.notes[0]?.text.slice(0,110)}))};
     }
+    function groundedDay(ctx,args){
+        const dates=ctx.journalDates;
+        const anchor=dates?dates.turnDay:ctx.today;
+        if(args.day===undefined && (dates?.crossed||dates?.unresolved||dates?.days.length>1||!J.date(anchor)))throw Error('请确认这篇留言属于哪一天');
+        const day=args.day===undefined?anchor:args.day;
+        if(!J.date(day)||(anchor&&day>anchor))throw Error('剧情日期无效或在原消息之后');
+        if(day!==anchor && !(dates?dates.days.includes(day):ctx.text.includes(day)))throw Error('这一天缺少主线日期依据');
+        return day;
+    }
+    const textRequest=source=>JSON.stringify([source,'journal-text']);
+    async function pinTarget(db,ctx,args){
+        if(args.action!=='append'||args.entry!==undefined||args.rev!==undefined)return args;
+        if(ctx.world!=='main'||!ctx.current())throw Error('主线已变化');
+        const book=J.bookFor(await J.read(db),ctx.owner);
+        if(!ctx.current())throw Error('主线已变化');
+        const receipt=J.receiptFor(book,ctx.source,textRequest(ctx.source));
+        if(receipt){
+            const entry=book.entries.find(e=>e.id===receipt.entry);
+            if(receipt.undone||!entry)throw Object.assign(Error('此前落笔已撤销或移除'),{code:'JOURNAL_CLOSED'});
+            return {...args,entry:entry.id,rev:entry.rev,day:entry.day};
+        }
+        const day=groundedDay(ctx,args);
+        const matches=book?.entries.filter(e=>e.day===day)||[];
+        if(matches.length!==1)throw Error('所选日期没有唯一可补写的篇目，请先选择');
+        return {...args,entry:matches[0].id,rev:matches[0].rev,day};
+    }
     async function execute(db,ctx,call,args,signal){
         const guard=()=>ctx?.current()&&!signal.aborted;
         if(!guard()||ctx.world!=='main')throw Error('仅主线可访问成长手札');
@@ -81,25 +156,34 @@
         if(!guard())throw Error('主线已变化');
         if(call===find.callName)return query(book,args,ctx.today);
         const text=ctx.text;
-        const invitation=ctx.invitation;
-        if(invitation?.kind==='journal'){
-            if(args.action!==invitation.action||Object.keys(args).some(k=>!['action','text'].includes(k))||
-                typeof args.text!=='string'||!args.text.trim()||/<[^>]+>/.test(args.text))throw Error('请仅提交爹地亲笔的留言正文');
-            const request=JSON.stringify([ctx.source,'journal-invitation']);
-            const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,request},{
-                op:invitation.action,day:ctx.today,id:invitation.entry,rev:invitation.rev,text:args.text
-            });
-            return {status:result.repeated?'本轮已记录，未重复写入':'已写入成长手札',entry:result.id,repeated:result.repeated};
+        if(call!==record.callName || typeof ctx.source!=='string'||!ctx.source)throw Error('手札操作来源无效');
+        const op=args.action;
+        if(op==='create'||op==='append'){
+            if(Object.keys(args).some(k=>!['action','day','text','entry','rev'].includes(k)) ||
+                typeof args.text!=='string'||!args.text.trim()||/<[^>]+>/.test(args.text))
+                throw Error('只可提交爹地自己的纯文字留言');
+            const request=textRequest(ctx.source);
+            const prior=J.receiptFor(book,ctx.source,request);
+            if(prior){
+                if(prior.undone || !book.entries.some(e=>e.id===prior.entry))
+                    throw Object.assign(Error('此前落笔已撤销或移除'),{code:'JOURNAL_CLOSED'});
+                return {status:'本轮已处理，未重复写入',entry:prior.entry,repeated:true};
+            }
+            // An explicit append is anchored by the existing entry and revision. It cannot
+            // change that entry's date; the journal transaction checks any supplied date.
+            const specific=op==='append' && args.entry!==undefined;
+            if(args.day!==undefined&&!J.date(args.day))throw Error('日期无效');
+            const day=specific ? (args.day??ctx.journalDates?.turnDay??ctx.today) : groundedDay(ctx,args);
+            if(!J.date(day))throw Error('日期无效');
+            if(op==='create' && (args.entry!==undefined||args.rev!==undefined))throw Error('新增篇目不指定原篇');
+            if(op==='append' && ((args.entry===undefined)!==(args.rev===undefined)||
+                (args.entry!==undefined && (typeof args.entry!=='string'||!args.entry||!Number.isSafeInteger(args.rev)||args.rev<1))))throw Error('请核对要补写的篇目及版本');
+            const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,source:ctx.source,
+                request,turnDay:ctx.journalDates?ctx.journalDates.turnDay:ctx.today},{op,day,text:args.text,id:args.entry,rev:args.rev,explicitDay:args.day!==undefined});
+            return {status:result.repeated?'本轮已处理，未重复写入':'已写入成长手札',entry:result.id,repeated:result.repeated};
         }
-        const scope=writeScope(text),op=args.action,day=args.day||ctx.today;
-        if(!scope.actions.includes(op))throw Error('当轮没有明确授权此项手札操作');
-        if(scope.direct){
-            if(day!==ctx.today || Object.keys(args).some(k=>!['action','day','text','entry','rev'].includes(k)) ||
-                typeof args.text!=='string' || !args.text.trim() || /<[^>]+>/.test(args.text))
-                throw Error('本次邀请只允许写当天的爹地留言');
-            if(op==='append' && !book.entries.some(e=>e.id===args.entry && e.day===day))
-                throw Error('请先核对当天要补写的篇目');
-        }
+        if(!relevant(text)||!maintenanceAllowed(text))throw Error('当轮没有明确授权此项手札操作');
+        const day=args.day??ctx.today;
         if(!J.date(day))throw Error('日期无效');
         let a;
         if(['state','correct'].includes(op)){
@@ -107,12 +191,11 @@
             for(const v of Object.values(patch))if(!text.includes(String(v)))throw Error('请先确认实际状态或测量数值');
             a=op==='state'?{op:'rules',revision:book.revision,day,patch}:{op,id:args.entry,rev:args.rev,patch};
         }else a={op,day,id:args.entry,rev:args.rev,note:args.note,text:args.text};
-        if(!['create','append','edit','state','correct'].includes(op))throw Error('未知记录操作');
-        if(['append','edit','correct'].includes(op)&&!args.entry)throw Error('请先查询要补写的日记');
-        if(op==='create'&&args.entry)throw Error('新增日记不指定原篇');
-        const request=scope.direct ? JSON.stringify([ctx.source,'journal-direct']) : JSON.stringify([ctx.source,op,args.entry||'',args.note||'']);
+        if(!['edit','state','correct'].includes(op))throw Error('未知记录操作');
+        if(['edit','correct'].includes(op)&&!args.entry)throw Error('请先查询要修改的日记');
+        const request=JSON.stringify([ctx.source,op,args.entry||'',args.note||'']);
         const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,request},a);
         return {status:result.repeated?'本轮已记录，未重复写入':'已写入成长手札',entry:result.id};
     }
-    root.FryChat={relevant:text=>relevant(text)||!!writeScope(text).direct,toolsFor,cardNote,tools:[find,record],execute};
+    root.FryChat={toolsFor,dateContext,groundedDay,pinTarget,tools:[find,record],execute};
 })(globalThis);

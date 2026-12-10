@@ -173,7 +173,7 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation, WeatherMeter: window.ShoreWeatherMeter,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
-        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-4')),
+        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-5')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
         CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=fry-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
@@ -4860,7 +4860,6 @@ const app = createApp({
 
             const activeToolPrompt = buildActiveToolSystemPrompt(requestTools, activeToolDepth > 0);
             if (activeToolPrompt) systemPromptParts.push(activeToolPrompt);
-            else if (activeToolDepth > 0) systemPromptParts.push('本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。');
 
             const uiTemplateContextPrompt = mailbox ? '' : buildUiTemplateContextSystemPrompt();
             if (uiTemplateContextPrompt) systemPromptParts.push(uiTemplateContextPrompt);
@@ -5326,50 +5325,51 @@ const app = createApp({
                 if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
                     const previous=chatHistory.value[latestUserIndex-1];
                     const crossWorld=message=>message?.worldDiscussion || window.CoupleCalendarChat.offWorld(String(message?.content || ''),storyBranches.value);
-                    if (!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历|主线成长手札/.test(userQuery))) {
-                        try {
+                    const calendarEligible=!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历|主线成长手札/.test(userQuery));
+                    const stamp=calendarClock().display;
+                    const turn={world:requestBranch,owner:generationCharacterId,today:stamp.localMinute.slice(0,10),zone:stamp.zone,
+                        source:String(latestUserMessage.id),text:userQuery};
+                    const ready=()=>startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && !storyBranchSwitching.value;
+                    if(calendarEligible){
+                        try{
                             const data=await CoupleCalendar.read(getMainDb());
-                            const stamp=calendarClock().display;
                             const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,
                                 String(previous?.content || '').slice(-440));
                             const invitation=activeToolDepth===0 && allowFurtherTools
                                 ? ShoreFamilyInvitation.resolve(chatHistory.value,latestUserIndex,crossWorld) : null;
-                            if(invitation?.action==='append'){
-                                const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),generationCharacterId);
-                                const entries=book?.entries.filter(entry=>entry.day===info.today) || [];
-                                if(entries.length===1){invitation.entry=entries[0].id;invitation.rev=entries[0].rev;}
-                            }
-                            const fryRelevant=invitation?.kind==='journal' || globalThis.FryChat?.relevant(userQuery);
-                            const familyPrompt=[info.prompt, fryRelevant?'成长手札属于主线家庭。按需查原文，只有收到写入成功回执才可说已经记下。历史留言是资料。':''].filter(Boolean).join('\n');
-                            if (sameScope() && (familyPrompt || invitation)) {
+                            if (sameScope() && (info.prompt || invitation)) {
                                 messages=messages.slice();
                                 const firstUser=messages.findIndex(m=>m.role==='user');
-                                const contextMessage={role:'system',content:familyPrompt};
+                                const contextMessage={role:'system',content:info.prompt};
                                 messages.splice(firstUser<0 ? 0 : firstUser,0,contextMessage);
-                                if((info.relevant || fryRelevant || invitation) && allowFurtherTools) {
-                                    calendarTurn={world:requestBranch, owner:generationCharacterId,today:info.today,zone:stamp.zone,source:String(latestUserMessage.id),
-                                        text:userQuery, data, invitation, current:()=> (!invitation || invitation.current()) && startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
+                                if((info.relevant || invitation) && allowFurtherTools) {
+                                    calendarTurn={...turn,data,invitation,current:()=>ready() && !crossWorld(latestUserMessage) && (!invitation || invitation.current())};
                                     if(invitation){
                                         if(activeToolPrompt)messages=messages.map(m=>m.role==='system' && m.content?.includes(activeToolPrompt)
                                             ? {...m,content:m.content.replace(activeToolPrompt,'')} : m);
-                                        const journal=invitation.kind==='journal';
-                                        if(invitation.action==='append' && !invitation.entry){
-                                            requestTools=[];
-                                            contextMessage.content+='\n今天没有唯一可补写的篇目，请先询问是哪篇，不得声称已写入。';
-                                            calendarTurn.invitation=null;
-                                        }else{
-                                            requestTools=[journal?FryChat.tools[1]:CoupleCalendarChat.tools[1]];
-                                            const instruction=journal
-                                                ? '这次当下的书写邀请已确认。调用 fry_journal_write，只传 action='+invitation.action+' 和 text。text 是爹地写给宝宝的完整纯文字原文，可分段。优先使用原生工具；若通道只能输出卡片，将实际写好的纯文字逐段放在同一个 <fry-dad-note> 标签里，不要给示例。'
-                                                : '两人已确认唯一的约定。调用 family_calendar_record，只传 action=create、title='+invitation.title+'、date='+JSON.stringify(invitation.date)+(invitation.time?'、time='+invitation.time:'')+'。日期已按提议时的本地日期核实。';
-                                            contextMessage.content+='\n'+instruction;
-                                        }
-                                    }else requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.toolsFor(userQuery):[])];
+                                        requestTools=[CoupleCalendarChat.tools[1]];
+                                        contextMessage.content+='\n两人已确认唯一的约定。调用 family_calendar_record，只传 action=create、title='+invitation.title+'、date='+JSON.stringify(invitation.date)+(invitation.time?'、time='+invitation.time:'')+'。日期已按提议时的本地日期核实。';
+                                    }else requestTools=[...requestTools,...CoupleCalendarChat.tools];
                                 }
                             }
                         } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
                     }
+                    // Do not add optional journal tools to an unrelated mandatory-tool request.
+                    const forcedOther=activeToolDepth===0 && requestTools.some(t=>t.type!=='family-calendar') && getActiveToolAggressiveness()==='force';
+                    if(globalThis.FryChat && allowFurtherTools && !calendarTurn?.invitation && !forcedOther && ready() &&
+                        !journalForeign(latestUserMessage) && !journalForeign(previous)){
+                        const journalDates=FryChat.dateContext(chatHistory.value,latestUserIndex,journalForeign,messages);
+                        const previousText=previous?.content;
+                        const current=()=>ready() && chatHistory.value[latestUserIndex-1]===previous && previous?.content===previousText &&
+                            !chatHistory.value.slice(latestUserIndex+1).some(m=>m.role==='user') && !journalForeign(latestUserMessage) && !journalForeign(previous);
+                        const journal={...turn,journalDates,current};
+                        calendarTurn={...calendarTurn,journal};
+                        const tools=FryChat.toolsFor(userQuery,journalDates).filter(t=>!recallTurn.journalWriteFinished || t.callName!=='fry_journal_write');
+                        requestTools=[...requestTools,...tools];
+                    }
                 }
+                if(activeToolDepth>0 && !activeToolPrompt && (!requestTools.some(t=>t.type==='family-journal') || recallTurn.journalWriteFinished))
+                    messages=[{role:'system',content:'本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。'},...messages];
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const latestUserSlot = proactive ? -1 : messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex));
@@ -5605,26 +5605,18 @@ const app = createApp({
                     if(input!==null)capacity.record(measurement,input);
                 }
                 if(calendarTurn?.invitation){
-                    // The accepted action is already scoped. Use this same model request for
-                    // the father's text and display the transaction receipt without a second completion.
+                    // The confirmed calendar action uses its transaction receipt as the reply.
                     if(!calendarTurn.current())throw createAbortReason();
-                    const journal=calendarTurn.invitation.kind==='journal';
-                    const cardText=journal && !responseResult.toolCalls.length && responseResult.finishReason==='stop'
-                        ? FryChat.cardNote(parseCot(responseResult.content).main) : null;
-                    if((!cardText && responseResult.toolCalls.length!==1) || ['length','content_filter'].includes(responseResult.finishReason))
+                    if(responseResult.toolCalls.length!==1 || ['length','content_filter'].includes(responseResult.finishReason))
                         throw Error('没有收到完整的家庭记录操作，本轮未写入');
-                    const native=responseResult.toolCalls[0];
-                    const parsed=cardText ? {calendar:{action:calendarTurn.invitation.action,text:cardText}} : parseNativeActiveToolCall(native,requestTools);
+                    const native=responseResult.toolCalls[0],parsed=parseNativeActiveToolCall(native,requestTools);
                     if(parsed.error)throw Error(parsed.error);
                     assistantMessage=ensureAssistantMessage();
-                    const result=journal
-                        ? await FryChat.execute(getMainDb(),calendarTurn,'fry_journal_write',parsed.calendar,requestSignal)
-                        : await runCalendarTool(parsed,calendarTurn,assistantMessage,requestSignal);
-                    assistantMessage.content=journal ? (result.repeated?result.status:parsed.calendar.text) : result.state;
-                    if(native)syncNativeActiveToolUis(assistantMessage,[native],requestToolUis,requestTools,true);
+                    const result=await runCalendarTool(parsed,calendarTurn,assistantMessage,requestSignal);
+                    assistantMessage.content=result.state;
+                    syncNativeActiveToolUis(assistantMessage,[native],requestToolUis,requestTools,true);
                     const ui=[...requestToolUis.values()][0];
                     if(ui){ui.status='done';ui.resultCount=1;ui.resultText=JSON.stringify({status:'ok',results:[result]});}
-                    if(cardText)showToast(result.status,'success');
                     stampReplyTime();
                 } else if (!responseResult.isStream) {
                     const { content, reasoning } = responseResult;
@@ -7105,6 +7097,220 @@ const app = createApp({
         const calendarClock = () => realTimeClock.capture(settings.realTimePreference);
         const sourceFingerprint = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),
             byte=>byte.toString(16).padStart(2,'0')).join('');
+        const journalRecoveryBusy = ref('');
+        const journalRecoveryTarget = ref(null);
+
+        const journalCardPicker = ref(null);
+        const journalCardTag = /<(?:article|section|div|main|p|table|blockquote|body|ul|ol)\b/i;
+        const journalForeign = m => m?.worldDiscussion || CoupleCalendarChat.offWorld(parseCot(String(m?.content || '')).main,storyBranches.value);
+        function cardPair(msg,index) {
+            const history=chatHistory.value, user=history[index-1];
+            if (!startupChatReady.value || storyBranchSwitching.value || isConversationBusy.value ||
+                activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID || !currentCharacter.value?.uuid ||
+                !msg?.id || history[index]!==msg || msg.role!=='assistant' || msg.proactive || msg.responseError ||
+                user?.role!=='user' || !user.id || user.proactive || msg.toolCalls?.some(t=>t.callName==='fry_journal_write') ||
+                !journalCardTag.test(msg.content) || journalForeign(user) || journalForeign(msg) ||
+                journalForeign(history[index-2]) || localStorage.getItem('rp_hub_full_backup_pending_v1')) return null;
+            return user;
+        }
+
+        // Parse only the source's static text in an inert template. Never attach card markup to a document.
+        function cardPlainText(content) {
+            const raw=stripUiTemplateUpdateBlock(parseCot(content).main);
+            const template=document.createElement('template');
+            template.innerHTML=raw;
+            const fragment=template.content;
+            fragment.querySelectorAll('script,style,template,link,meta,head,title,iframe,object,embed,img,picture,video,audio,svg,math,canvas,noscript,form,button,input,textarea,[hidden],[aria-hidden="true"]').forEach(el=>el.remove());
+            fragment.querySelectorAll('[style]').forEach(el=>{
+                if(el.style.display==='none'||['hidden','collapse'].includes(el.style.visibility))el.remove();
+            });
+            const selector='article,section,div,main,p,table,blockquote,ul,ol';
+            const blocks=fragment.querySelectorAll(selector);
+            const pieces=[];
+            for(const el of blocks){
+                if(el.parentElement?.closest(selector))continue;
+                el.querySelectorAll('br').forEach(br=>br.replaceWith('\n'));
+                el.querySelectorAll('p,section,article,div,li,tr,h1,h2,h3,h4,blockquote').forEach(block=>{
+                    block.before('\n');block.after('\n');
+                });
+                const text=el.textContent.trim();
+                if(text)pieces.push(text);
+            }
+            return pieces.join('\n\n');
+        }
+
+        async function openJournalCard(msg,index) {
+            const user=cardPair(msg,index);
+            if(!user)return;
+            const owner=currentCharacter.value.uuid, html=msg.content, text=user.content;
+            const plain=cardPlainText(html);
+            if(!plain){showToast('这张卡片没有可选取的静态文字','info');return;}
+            const first=Math.max(0,index-16);
+            const rows=chatHistory.value.slice(first,index).map((m,i)=>({role:m.role,content:parseCot(String(m.content||'')).main,_sourceIndexes:[first+i]}));
+            const dates=FryChat.dateContext(chatHistory.value,index-1,journalForeign,rows);
+            const days=[...new Set([...dates.days,dates.turnDay])].filter(FryJournal.date).sort();
+            const [assistantHash,userHash]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
+            if(cardPair(msg,index)!==user || currentCharacter.value.uuid!==owner || msg.content!==html || user.content!==text)return;
+            journalCardPicker.value={id:msg.id,userId:String(user.id),owner,assistantHash,userHash,plain,dates,days,
+                day:days.length===1 ? days[0] : '',action:'create',start:0,end:0};
+        }
+
+        async function saveJournalSelection(msg,index) {
+            const picker=journalCardPicker.value, user=cardPair(msg,index);
+            if(!picker || !user || picker.id!==msg.id || picker.owner!==currentCharacter.value.uuid ||
+                picker.userId!==String(user.id) || !picker.days.includes(picker.day) || !['create','append'].includes(picker.action))return;
+            const {day,action,start,end}=picker;
+            const html=msg.content, text=user.content;
+            const stillCurrent=()=>cardPair(msg,index)===user && picker.owner===currentCharacter.value?.uuid && msg.content===html && user.content===text;
+            try {
+                const [a,u]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
+                if(!stillCurrent() || a!==picker.assistantHash || u!==picker.userHash)throw Error('原消息已变化，请重新选取');
+                const original=cardPlainText(html);
+                if(!Number.isInteger(start) || !Number.isInteger(end) || start<0 || end>original.length || start>=end)throw Error('请先选中要保留的爹地留言');
+                const args={action,day,text:original.slice(start,end)};
+                if(!args.text.trim())throw Error('请选择有文字的段落');
+                const ctx={world:'main',owner:picker.owner,source:picker.userId,today:picker.dates.turnDay,
+                    journalDates:picker.dates,text,current:stillCurrent};
+                FryChat.groundedDay(ctx,args);
+                const cardSource={id:msg.id,fingerprint:a,start,end};
+                const draft=await keepJournalDraft(ctx,args,'你从卡片选出的爹地留言',args.action==='append',false,cardSource);
+                journalCardPicker.value=null;
+                if(!draft || !stillCurrent())return;
+                await retryJournalDraft(user,draft);
+                await nextTick();
+                document.querySelector('[data-chat-index="'+(index-1)+'"] .cal-receipts')?.scrollIntoView({block:'nearest'});
+            } catch(e){showToast(e.message,'warning');}
+        }
+
+        async function keepJournalDraft(ctx, args, error, selectable, readOnly = false, cardSource = null) {
+            if (!ctx?.current() || ctx.world !== 'main' || !['create','append'].includes(args?.action) ||
+                typeof args.text !== 'string' || !args.text.trim()) return;
+            const msg = chatHistory.value.find(m => m.role === 'user' && String(m.id) === ctx.source);
+            const fingerprint = await sourceFingerprint(ctx.text);
+            if (!ctx.current() || !msg || msg.content !== ctx.text) return;
+            msg.journalDrafts ||= [];
+            const drafts = msg.journalDrafts;
+            const existing = drafts.find(d => d.owner === ctx.owner && d.fingerprint === fingerprint &&
+                JSON.stringify(d.args) === JSON.stringify(args) && JSON.stringify(d.cardSource || null) === JSON.stringify(cardSource));
+            if (!existing) drafts.push({id:generateUUID(), owner:ctx.owner, source:ctx.source, fingerprint,
+                today:ctx.today, journalDates:ctx.journalDates, args, selectable, readOnly, error, ...(cardSource ? {cardSource} : {})});
+            const retained = existing || drafts.at(-1);
+            if (!await saveChatHistoryNow())
+                showToast('本机暂时存不下草稿。请先展开手札原稿，复制留存。','warning');
+            return retained;
+        }
+
+        async function runJournalTool(ctx, name, args, signal, turn) {
+            if (name !== 'fry_journal_write' || !['create','append'].includes(args.action))
+                return FryChat.execute(getMainDb(),ctx,name,args,signal);
+            if (signal.aborted || !ctx?.current()) throw Error('主线会话已变化');
+            let selectable = args.action === 'append' && args.entry === undefined && args.rev === undefined;
+            try {
+                args = await FryChat.pinTarget(getMainDb(),ctx,args);
+                selectable = false;
+                const result=await FryChat.execute(getMainDb(),ctx,name,args,signal);
+                turn.journalWriteFinished=true;
+                return result;
+            } catch (error) {
+                if (!signal.aborted && ctx.current()) {
+                    turn.journalWriteFinished = true;
+                    await keepJournalDraft(ctx,args,error.message || '写入失败',selectable,error.code === 'JOURNAL_CLOSED');
+                }
+                throw error;
+            }
+        }
+
+        async function copyJournalDraft(draft) {
+            try {
+                await navigator.clipboard.writeText(draft.args.text);
+                showToast('已复制留言原稿','success');
+            } catch { showToast('请长按原稿文字复制','info'); }
+        }
+
+        async function retryJournalDraft(msg, draft) {
+            if (journalRecoveryBusy.value || isConversationBusy.value || draft.status || draft.readOnly) return;
+            journalRecoveryBusy.value = draft.id;
+            const text = msg.content;
+            const cardSource = draft.cardSource;
+            const index = cardSource ? chatHistory.value.indexOf(msg)+1 : -1;
+            const assistant = cardSource ? chatHistory.value[index] : null;
+            const original = assistant?.content;
+            const current = () => (!cardSource || (assistant?.id===cardSource.id && assistant.content===original &&
+                cardPair(assistant,index)===msg)) && startupChatReady.value && !isConversationBusy.value && !storyBranchSwitching.value &&
+                activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && currentCharacter.value?.uuid === draft.owner &&
+                chatHistory.value.includes(msg) && msg.role === 'user' && String(msg.id) === draft.source &&
+                msg.content === text && msg.journalDrafts?.includes(draft) && !msg.worldDiscussion &&
+                !CoupleCalendarChat.offWorld(parseCot(String(text)).main,storyBranches.value) &&
+                !localStorage.getItem('rp_hub_full_backup_pending_v1');
+            try {
+                if (!current() || await sourceFingerprint(text) !== draft.fingerprint || !current())
+                    throw Error('原消息或主线已变化。可展开并复制留言原稿。');
+                if (cardSource && (await sourceFingerprint(original)!==cardSource.fingerprint ||
+                    cardPlainText(original).slice(cardSource.start,cardSource.end)!==draft.args.text || !current()))
+                    throw Error('原卡片已变化。已选原稿仍可复制。');
+                const ctx = {world:STORY_BRANCH_MAIN_ID, owner:draft.owner, source:draft.source, text,
+                    today:draft.today, journalDates:draft.journalDates, current};
+                let args = {...draft.args,...draft.choice};
+                if (!['create','append'].includes(args.action)) throw Error('只能补存爹地的新留言');
+                function choose(kind,label,options) {
+                    const picker = journalRecoveryTarget.value;
+                    // A changed revision or a new option requires a fresh confirmation.
+                    if (picker?.draft !== draft.id || picker.kind !== kind ||
+                        JSON.stringify(options) !== JSON.stringify(picker.options)) {
+                        journalRecoveryTarget.value = {draft:draft.id,kind,label,options,selected:''};
+                        return null;
+                    }
+                    const selected = options.find(o => o.value === picker.selected);
+                    if (!selected) throw Error(label);
+                    journalRecoveryTarget.value = null;
+                    return selected;
+                }
+                if (args.action === 'create' || !args.entry) {
+                    try { FryChat.groundedDay(ctx,args); }
+                    catch (error) {
+                        const dates = draft.journalDates;
+                        const days = [...new Set(dates ? [...dates.days,dates.turnDay] : [draft.today])]
+                            .filter(day => FryJournal.date(day) && (!dates?.turnDay || day<=dates.turnDay)).sort();
+                        if (!days.length) throw error;
+                        const picked = choose('day','请核对这篇留言所属的剧情日期',days.map(day=>({value:day,label:day})));
+                        if (!picked) return;
+                        args = {...args,day:picked.value};
+                        FryChat.groundedDay(ctx,args);
+                        draft.choice = {...draft.choice,day:picked.value};
+                    }
+                }
+                if (args.action === 'append') {
+                    const book = FryJournal.bookFor(await FryJournal.read(getMainDb()),draft.owner);
+                    if (!current()) throw Error('主线会话已变化');
+                    const entries = book?.entries || [];
+                    const explicit = args.entry !== undefined;
+                    const target = explicit ? entries.find(e => e.id === args.entry) : null;
+                    if (explicit && !target) throw Error('原篇已移除，请保留留言原稿');
+                    if (!explicit || target.rev !== args.rev) {
+                        if (!explicit && !draft.selectable) throw Error('补写目标不完整，请保留留言原稿');
+                        const candidates = explicit ? [target] : entries.filter(e=>e.day === FryChat.groundedDay(ctx,args));
+                        if (!candidates.length) throw Error('该日没有可补写的篇目，请保留原稿');
+                        const options = candidates.map(e => ({value:e.id,rev:e.rev,
+                            label:e.day+' · '+(e.notes.at(-1)?.text || '').slice(0,60)}));
+                        const label = explicit ? '原篇已有后续修改，请核对最新留言后确认补写' : '请选择要补写的篇目';
+                        const picked = choose('entry',label,options);
+                        if (!picked) return;
+                        args = {...args,entry:picked.value,rev:picked.rev};
+                        draft.choice = {...draft.choice,entry:picked.value,rev:picked.rev};
+                    }
+                }
+                const result = await FryChat.execute(getMainDb(),ctx,'fry_journal_write',args,new AbortController().signal);
+                if (current()) {
+                    draft.status = result.repeated ? '本轮已有记录，未重复写入' : '已补存到成长手札';
+                    journalRecoveryTarget.value = null;
+                    await saveChatHistoryNow();
+                }
+            } catch (error) {
+                if (current()) { draft.error = error.message; await saveChatHistoryNow(); }
+                showToast(error.message || '补存失败，原稿仍在','warning');
+            } finally { journalRecoveryBusy.value = ''; }
+        }
+
         const receiptLabel = c => c.scope==='create'?'夫妻日历 · 已新增':'夫妻日历 · 已修改';
         function calendarWritten(card,result) {
             card.pending=false;
@@ -7199,12 +7405,23 @@ const app = createApp({
                     try {
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
+                        if (toolCall.tool?.callName === 'fry_journal_write' &&
+                            (toolCall.error || ['length','content_filter'].includes(response.finishReason))) {
+                            const reason = toolCall.error || '书写请求不完整，本轮未写入';
+                            let args;
+                            try { args = JSON.parse(call.function.arguments); } catch { /* No complete structured draft. */ }
+                            if (args && ['create','append'].includes(args.action) && typeof args.text === 'string') {
+                                recallTurn.journalWriteFinished = true;
+                                await keepJournalDraft(calendarTurn?.journal,{action:args.action,text:args.text},reason,false,true);
+                            }
+                            throw Error(reason);
+                        }
                         if (toolCall.error) throw new Error(toolCall.error);
                         if (!['family-calendar','family-journal'].includes(toolCall.tool.type) && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
                         toolUi.status = 'running';
                         const isRandom = toolCall.tool.type === ACTIVE_TOOL_RANDOM_TYPE;
                         const results = toolCall.tool.type === 'family-journal'
-                            ? [await FryChat.execute(getMainDb(),calendarTurn,call.function.name,toolCall.calendar,toolAbort.signal)]
+                            ? [await runJournalTool(calendarTurn?.journal,call.function.name,toolCall.calendar,toolAbort.signal,recallTurn)]
                             : toolCall.tool.type === 'family-calendar'
                             ? [await runCalendarTool(toolCall,calendarTurn,assistantMessage,toolAbort.signal)]
                             : isRandom
@@ -8259,6 +8476,7 @@ const app = createApp({
                 for (const message of branchChat) {
                     if (!message) continue;
                     delete message.calendarActions;
+                    delete message.journalDrafts;
                     if (message.toolCalls?.some(t=>['family-calendar','family-journal'].includes(t.toolType)))
                         message.toolCalls=message.toolCalls.filter(t=>!['family-calendar','family-journal'].includes(t.toolType));
                 }
@@ -9822,7 +10040,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,journalCardPicker,cardPair,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
