@@ -77,7 +77,10 @@
             need(e.id&&!ids.has(e.id)&&date(e.day)&&Number.isSafeInteger(e.rev)&&Number.isFinite(e.at)&&Array.isArray(e.notes)&&Array.isArray(e.links)&&new Set(e.links).size===e.links.length,'日记无效');ids.add(e.id);validSnapshot(e.snapshot);
             for(const n of e.notes){need(n.id&&!notes.has(n.id)&&['dad','mom'].includes(n.by)&&typeof n.text==='string'&&n.text.trim()&&Number.isFinite(n.at),'留言无效');notes.add(n.id);}
         }
-        for(const r of b.receipts){need(typeof r.request==='string'&&!requests.has(r.request)&&typeof r.entry==='string','写入回执损坏');requests.add(r.request);}
+        for(const r of b.receipts){need(typeof r.request==='string'&&!requests.has(r.request)&&typeof r.entry==='string','写入回执损坏');requests.add(r.request);
+            if(Object.hasOwn(r,'op'))need(['create','append'].includes(r.op)&&typeof r.note==='string'&&r.note&&Number.isSafeInteger(r.rev)&&r.rev>=1&&
+                (!Object.hasOwn(r,'undone')||typeof r.undone==='boolean'),'落笔撤销回执损坏');
+        }
     }
     function validate(data,media){
         need(data?.version===1&&Array.isArray(data.books)&&new Set(data.books.map(b=>b.owner)).size===data.books.length,'成长手札版本或主人无效');
@@ -98,15 +101,36 @@
         return new Promise((ok,no)=>{const req=db.transaction('store').objectStore('store').get(which);
             req.onsuccess=()=>ok(req.result??(which===key?empty():emptyMedia()));req.onerror=()=>no(req.error);});
     }
+    function receiptFor(b,source,request){
+        // Older releases keyed a journal receipt by operation or target. The same
+        // user turn must also deduplicate after an upgrade or a different model choice.
+        const legacyKeys=source?['create','append','journal-direct','journal-invitation'].map(op=>JSON.stringify([source,op])):[];
+        return request&&b?.receipts.find(r=>r.request===request ||
+            legacyKeys.some(k=>r.request===k||r.request.startsWith(k.slice(0,-1)+',')));
+    }
     function change(b,a,who,media,catalog,pool){
         const {by,request}=who;
-        const prior=request&&b.receipts.find(r=>r.request===request);
-        if(prior){need(!prior.entry||b.entries.some(e=>e.id===prior.entry),'此前记录已移除');return {id:prior.entry,repeated:true};}
-        const now=Date.now(),e=b.entries.find(x=>x.id===a.id);
-        if(a.id){need(e,'找不到这篇日记');need(e.rev===a.rev,'日记已有新留言，请重新打开');}
+        const prior=receiptFor(b,who.source,request);
+        if(prior?.undone)throw Object.assign(Error('这次落笔已撤销，重新生成不会恢复它'),{code:'JOURNAL_CLOSED'});
+        if(prior){
+            if(prior.entry&&!b.entries.some(e=>e.id===prior.entry))throw Object.assign(Error('此前记录已移除'),{code:'JOURNAL_CLOSED'});
+            return {id:prior.entry,repeated:true};
+        }
+        const now=Date.now();
+        let e=b.entries.find(x=>x.id===a.id);
+        if(who.source && a.op==='append' && !a.id){
+            const candidates=b.entries.filter(x=>x.day===a.day);
+            need(candidates.length===1,'当天没有唯一可补写的篇目，请先核对');
+            e=candidates[0];
+        }
+        if(who.source && a.op==='append'){
+            if(a.explicitDay)need(e?.day===a.day,'日期与目标篇目不符');
+            if(e && who.turnDay)need(e.day<=who.turnDay,'目标篇目在原消息日期之后');
+        }
+        if(a.id){need(e,'找不到这篇日记');need(e.rev===a.rev,a.op==='undo-dad'?'这篇已有后续修改，无法撤销此次落笔':'日记已有新留言，请重新打开');}
         const mom=by==='mom';
         function note(){need(typeof a.text==='string'&&a.text.trim(),'请先写下留言');return {id:token(),at:now,by,text:a.text};}
-        let id=a.id||'';
+        let id=e?.id||'';
         switch(a.op){
         case 'open': need(mom,'操作不允许');b.opened=true;break;
         case 'create':{
@@ -114,6 +138,20 @@
             b.entries.push({id,day:a.day,at:now,rev:1,notes:[n],snapshot:snapshot(b,a.day),links:[]});break;
         }
         case 'append':need(e,'请选择要补写的日记');e.notes.push(note());break;
+        case 'undo-dad':{
+            const receipt=b.receipts.find(r=>r.request===a.request && r.entry===id && r.note);
+            need(mom && receipt && !receipt.undone && e?.rev===receipt.rev,'这篇已有后续修改，无法撤销此次落笔');
+            const n=e.notes.at(-1);
+            need(n?.by==='dad' && n.id===receipt.note,'原留言已变化');
+            if(receipt.op==='create'){
+                need(e.notes.length===1 && !e.links.length,'此篇已有其他内容');
+                b.entries=b.entries.filter(x=>x!==e);
+            }else{
+                need(receipt.op==='append' && e.notes.length>1,'原篇已变化');
+                e.notes.pop();
+            }
+            receipt.undone=true;break;
+        }
         case 'edit':{
             const n=e?.notes.find(n=>n.id===a.note);need(n?.by===by,'只能改写自己的原文');n.text=note().text;n.edited=now;break;
         }
@@ -141,7 +179,15 @@
         default:throw Error('未知手札操作');
         }
         if(e)e.rev++;
-        b.revision++;if(request)b.receipts.push({request,entry:id});
+        b.revision++;
+        if(request){
+            const receipt={request,entry:id};
+            if(who.source){
+                const target=e||b.entries.at(-1);
+                Object.assign(receipt,{op:a.op,note:target.notes.at(-1).id,rev:target.rev});
+            }
+            b.receipts.push(receipt);
+        }
         return {id,repeated:false};
     }
     function write(db,ctx,a){
@@ -173,5 +219,5 @@
         if(!globalThis.navigator?.locks)return run();
         return navigator.locks.request('rp-hub-local-data-v1',{mode:'shared',ifAvailable:true},lock=>{need(lock,'保险柜正忙');return run();});
     }
-    return {key,mediaKey,phrases,metrics,attributes,empty,emptyMedia,bookFor,newBook,snapshot,validate,validRules,date,read,write};
+    return {key,mediaKey,phrases,metrics,attributes,empty,emptyMedia,bookFor,newBook,snapshot,validate,validRules,date,read,write,receiptFor};
 });

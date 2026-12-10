@@ -29,6 +29,12 @@ export default {
     }
     const entries=computed(()=>(book.value?.entries||[]).slice().sort((a,b)=>a.day.localeCompare(b.day)||a.at-b.at));
     const entry=computed(()=>entries.value.find(x=>x.id===focus.value));
+    const dadReceipt=computed(()=>entry.value && book.value?.receipts.findLast(r=>r.entry===entry.value.id && r.note && !r.undone));
+    async function undoDad(){
+        const receipt=dadReceipt.value;
+        if(receipt && await commit({op:'undo-dad',request:receipt.request,id:receipt.entry,rev:receipt.rev}))
+            notice.value='已撤销这次爹地留言';
+    }
     const pageIndex=computed(()=>entries.value.findIndex(x=>x.id===focus.value));
     const today=()=>p.clock().display.localMinute.slice(0,10);
     const library=computed(()=>book.value?.rules.filter(r=>r.day<=(edit.value?.day||today())&&r.patch.phrases).sort((a,b)=>a.day.localeCompare(b.day)).at(-1)?.patch.phrases||J.phrases);
@@ -145,7 +151,7 @@ export default {
         else emit('back');
     }
     onBeforeUnmount(()=>{alive=false;generation++;mediaRead++;});
-    return {fonts,fontStatus,fontPending,chooseFont,book,library,effective,cover,loaded,edit,err,busy,entry,state,entries,focus,pageIndex,finColor,scroller,notice,choices,linked,doc,fields,form,save,back,turnPage,openCover,showLink,turn,select,touchStart,touchMove,touchEnd,cancelSwipe:()=>{startTouch=null;},
+    return {dadReceipt,undoDad,fonts,fontStatus,fontPending,chooseFont,book,library,effective,cover,loaded,edit,err,busy,entry,state,entries,focus,pageIndex,finColor,scroller,notice,choices,linked,doc,fields,form,save,back,turnPage,openCover,showLink,turn,select,touchStart,touchMove,touchEnd,cancelSwipe:()=>{startTouch=null;},
       tearDate:s=>(s||today()).split('-').join(' · '),today,opTitle:{create:'新写一篇',append:'补写留言',edit:'修改我的留言',rules:'成长设置',correct:'更正本篇快照',links:'关联拾贝',remove:'移除这篇日记','remove-note':'移除这条留言'}};
  },
  template:`<section class="fry-page">
@@ -192,7 +198,7 @@ export default {
  <dl><div v-for="[k,label,unit] in fields.slice(0,5)" :key="k"><dt>{{label}}</dt><dd :class="{'fry-number':unit && state[k]!==null}"><i v-if="k==='tint'" class="fry-swatch" :style="{'--fin':finColor}" aria-hidden="true"></i>{{unit?(state[k]===null?'待记录':state[k].toFixed(k==='length'?2:1)+' '+unit):state[k]}}</dd></div></dl><div class="fry-tide" aria-hidden="true"><img src="assets/fry/crayon/wave.png" alt=""><img src="assets/fry/crayon/jelly.png" alt=""></div></section></div>
  <div class="fry-tools"><button @click="form('create')">＋ 新写一篇</button><button v-if="entry" @click="form('append')">补写留言</button><button @click="form('rules')">成长设置</button></div>
  <div v-if="entry" class="fry-index">
- <details :key="focus"><summary>整理本篇</summary><div class="fry-actions"><button @click="form('links')">关联拾贝</button><button @click="form('correct')">更正快照</button><button @click="form('remove')">移除整篇</button></div>
+ <details :key="focus"><summary>整理本篇</summary><div class="fry-actions"><button @click="form('links')">关联拾贝</button><button @click="form('correct')">更正快照</button><button v-if="dadReceipt" @click="undoDad">撤销这次爹地留言</button><button @click="form('remove')">移除整篇</button></div>
  <template v-for="(n,i) in entry.notes" :key="n.id">
    <div v-if="n.by==='mom' || entry.notes.length>1" class="fry-manage" role="group" :aria-labelledby="'fry-note-tools-'+i">
      <span :id="'fry-note-tools-'+i">{{n.by==='mom'?'妈咪留言':'爹地留言'}}<template v-if="entry.notes.length>1"> · 第 {{i+1}} 条</template></span>
