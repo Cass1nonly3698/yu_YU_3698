@@ -100,8 +100,22 @@
     }
     function change(b,a,who,media,catalog,pool){
         const {by,request}=who;
-        const prior=request&&b.receipts.find(r=>r.request===request);
-        if(prior){need(!prior.entry||b.entries.some(e=>e.id===prior.entry),'此前记录已移除');return {id:prior.entry,repeated:true};}
+        let semanticRequest;
+        if(by==='dad' && request && (a.op==='create'||a.op==='append')){
+            try{
+                const key=JSON.parse(request);
+                if(Array.isArray(key) && typeof key[0]==='string' &&
+                    ['journal-direct','journal-invitation','create','append'].includes(key[1]))
+                    semanticRequest=JSON.stringify([key[0],'journal-text']);
+            }catch{ /* Unstructured older request IDs still match exactly. */ }
+        }
+        const prior=(semanticRequest&&b.receipts.find(r=>r.request===semanticRequest)) ||
+            (request&&b.receipts.find(r=>r.request===request));
+        if(prior){
+            need(!prior.undone,'这次落笔已撤销');
+            need(!prior.entry||b.entries.some(e=>e.id===prior.entry),'此前记录已移除');
+            return {id:prior.entry,repeated:true};
+        }
         const now=Date.now(),e=b.entries.find(x=>x.id===a.id);
         if(a.id){need(e,'找不到这篇日记');need(e.rev===a.rev,'日记已有新留言，请重新打开');}
         const mom=by==='mom';
