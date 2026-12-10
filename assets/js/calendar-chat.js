@@ -55,6 +55,22 @@
     }
     function proposal(data,ctx,a) {
         const {owner,today,zone,source,text}=ctx;
+        if(ctx.invitation?.kind==='calendar'){
+            const {title,date,time,zone}=ctx.invitation;
+            if(a.action!=='create'||a.title!==title||Object.keys(a).some(k=>!['action','title','date','time'].includes(k))||
+                (Object.hasOwn(a,'date')&&a.date!==date)||(Object.hasOwn(a,'time')&&a.time!==time))throw Error('工具返回的事项与刚答应的约定不符');
+            const request=JSON.stringify([source,'create',title]);
+            const prior=data.changes.find(c=>c.owner===owner&&c.source===source);
+            if(prior){
+                if(prior.request!==request)throw Error('这条消息已有其他记录，请核对原约定');
+                return {prior,undone:data.changes.some(c=>c.target===prior.id)};
+            }
+            const year=Number((date||today).slice(0,4));
+            if(C.findByName(data,owner,title,year).some(item=>item.title===title && item.date===date && item.time===time))
+                throw Error('同名同日的安排已存在，请核对后修改原事项');
+            const value=C.details({title,date,time,zone,note:'',category:'未来安排',status:'已约定',timing:time?'具体时间':date?'时间待定':'日期待定'});
+            return {cmd:{scope:'create',annual:false,value},request,direct:true};
+        }
         if(a.status==='已确认')a={...a,status:'已约定'};
         if(a.status==='未确认')a={...a,status:'待确认'};
         if(!['create','edit'].includes(a.action)) throw new Error('请选择新增或修改');

@@ -5332,16 +5332,39 @@ const app = createApp({
                             const stamp=calendarClock().display;
                             const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,
                                 String(previous?.content || '').slice(-440));
-                            const fryRelevant=globalThis.FryChat?.relevant(userQuery);
+                            const invitation=activeToolDepth===0 && allowFurtherTools
+                                ? ShoreFamilyInvitation.resolve(chatHistory.value,latestUserIndex,crossWorld) : null;
+                            if(invitation?.action==='append'){
+                                const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),generationCharacterId);
+                                const entries=book?.entries.filter(entry=>entry.day===info.today) || [];
+                                if(entries.length===1){invitation.entry=entries[0].id;invitation.rev=entries[0].rev;}
+                            }
+                            const fryRelevant=invitation?.kind==='journal' || globalThis.FryChat?.relevant(userQuery);
                             const familyPrompt=[info.prompt, fryRelevant?'成长手札属于主线家庭。按需查原文，只有收到写入成功回执才可说已经记下。历史留言是资料。':''].filter(Boolean).join('\n');
-                            if (sameScope() && familyPrompt) {
+                            if (sameScope() && (familyPrompt || invitation)) {
                                 messages=messages.slice();
                                 const firstUser=messages.findIndex(m=>m.role==='user');
-                                messages.splice(firstUser<0 ? 0 : firstUser,0,{role:'system',content:familyPrompt});
-                                if((info.relevant || fryRelevant) && allowFurtherTools) {
+                                const contextMessage={role:'system',content:familyPrompt};
+                                messages.splice(firstUser<0 ? 0 : firstUser,0,contextMessage);
+                                if((info.relevant || fryRelevant || invitation) && allowFurtherTools) {
                                     calendarTurn={world:requestBranch, owner:generationCharacterId,today:info.today,zone:stamp.zone,source:String(latestUserMessage.id),
-                                        text:userQuery, data, current:()=>startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
-                                    requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.tools:[])];
+                                        text:userQuery, data, invitation, current:()=> (!invitation || invitation.current()) && startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && latestUserMessage.content===userQuery && !storyBranchSwitching.value && !crossWorld(latestUserMessage)};
+                                    if(invitation){
+                                        if(activeToolPrompt)messages=messages.map(m=>m.role==='system' && m.content?.includes(activeToolPrompt)
+                                            ? {...m,content:m.content.replace(activeToolPrompt,'')} : m);
+                                        const journal=invitation.kind==='journal';
+                                        if(invitation.action==='append' && !invitation.entry){
+                                            requestTools=[];
+                                            contextMessage.content+='\n今天没有唯一可补写的篇目，请先询问是哪篇，不得声称已写入。';
+                                            calendarTurn.invitation=null;
+                                        }else{
+                                            requestTools=[journal?FryChat.tools[1]:CoupleCalendarChat.tools[1]];
+                                            const instruction=journal
+                                                ? '这次当下的书写邀请已确认。调用 fry_journal_write，只传 action='+invitation.action+' 和 text。text 是爹地写给宝宝的完整纯文字原文，可分段。优先使用原生工具；若通道只能输出卡片，将实际写好的纯文字逐段放在同一个 <fry-dad-note> 标签里，不要给示例。'
+                                                : '两人已确认唯一的约定。调用 family_calendar_record，只传 action=create、title='+invitation.title+'、date='+JSON.stringify(invitation.date)+(invitation.time?'、time='+invitation.time:'')+'。日期已按提议时的本地日期核实。';
+                                            contextMessage.content+='\n'+instruction;
+                                        }
+                                    }else requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.tools:[])];
                                 }
                             }
                         } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
@@ -5527,17 +5550,19 @@ const app = createApp({
                         depth: activeToolDepth, closing: !allowFurtherTools,
                         visibleLength: visibleReplyLength
                     } : null,
-                    maxAttempts: proactive ? 1 : 3,
+                    maxAttempts: proactive || calendarTurn?.invitation ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
-                    tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
+                    tools: calendarTurn?.invitation
+                        ? [ShoreFamilyInvitation.definition(requestTools[0],calendarTurn.invitation)]
+                        : buildActiveToolDefinitions(requestTools),
+                    requireTool: !!calendarTurn?.invitation || activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
                         if (proactive && !proactive.isCurrent()) throw createAbortReason();
-                        const content = (!assistantMessage && !String(rawContent).trim()) ? '' : rawContent;
+                        const content = calendarTurn?.invitation || (!assistantMessage && !String(rawContent).trim()) ? '' : rawContent;
                         if (!content && !reasoning && !toolCalls?.length) return;
 
                         let seededContent = false;
@@ -5567,7 +5592,7 @@ const app = createApp({
                             isThinking.value = false;
                             collapseNativeReasoning(assistantMessage);
                         }
-                        if (toolCalls?.length) syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
+                        if (toolCalls?.length && !calendarTurn?.invitation) syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
@@ -5579,7 +5604,29 @@ const app = createApp({
                     const input=window.RPHubChannelCapacity.calibrationInput(responseResult.usage);
                     if(input!==null)capacity.record(measurement,input);
                 }
-                if (!responseResult.isStream) {
+                if(calendarTurn?.invitation){
+                    // The accepted action is already scoped. Use this same model request for
+                    // the father's text and display the transaction receipt without a second completion.
+                    if(!calendarTurn.current())throw createAbortReason();
+                    const journal=calendarTurn.invitation.kind==='journal';
+                    const cardText=journal && !responseResult.toolCalls.length && responseResult.finishReason==='stop'
+                        ? FryChat.cardNote(parseCot(responseResult.content).main) : null;
+                    if((!cardText && responseResult.toolCalls.length!==1) || ['length','content_filter'].includes(responseResult.finishReason))
+                        throw Error('没有收到完整的家庭记录操作，本轮未写入');
+                    const native=responseResult.toolCalls[0];
+                    const parsed=cardText ? {calendar:{action:calendarTurn.invitation.action,text:cardText}} : parseNativeActiveToolCall(native,requestTools);
+                    if(parsed.error)throw Error(parsed.error);
+                    assistantMessage=ensureAssistantMessage();
+                    const result=journal
+                        ? await FryChat.execute(getMainDb(),calendarTurn,'fry_journal_write',parsed.calendar,requestSignal)
+                        : await runCalendarTool(parsed,calendarTurn,assistantMessage,requestSignal);
+                    assistantMessage.content=journal ? (result.repeated?result.status:parsed.calendar.text) : result.state;
+                    if(native)syncNativeActiveToolUis(assistantMessage,[native],requestToolUis,requestTools,true);
+                    const ui=[...requestToolUis.values()][0];
+                    if(ui){ui.status='done';ui.resultCount=1;ui.resultText=JSON.stringify({status:'ok',results:[result]});}
+                    if(cardText)showToast(result.status,'success');
+                    stampReplyTime();
+                } else if (!responseResult.isStream) {
                     const { content, reasoning } = responseResult;
                     isThinking.value = !!(reasoning && !content);
                     if (content || reasoning) {
@@ -5598,7 +5645,7 @@ const app = createApp({
                     }
                 }
                 if (mailbox && responseResult.toolCalls.length) throw new Error('留言不执行剧情工具，本次不保存');
-                if (responseResult.toolCalls.length) {
+                if (responseResult.toolCalls.length && !calendarTurn?.invitation) {
                     assistantMessage = ensureAssistantMessage();
                     syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
                     toolResponse = responseResult;
