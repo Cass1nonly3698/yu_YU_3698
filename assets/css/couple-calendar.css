@@ -37,6 +37,9 @@ html[data-app-theme="dark"] .family-calendar {--page-bg:#1c2831;background:var(-
 .cal-receipts > .cal-receipt {display:grid;gap:4px;margin:8px 0;padding:10px 14px;border-radius:12px;background:#e7f0f7;color:#293e52;border:1px solid #c4d9e8;font-size:.88rem;overflow-wrap:anywhere}
 .cal-receipts > .cal-receipt small {white-space:pre-line}
 .cal-receipts > .cal-receipt button {min-height:38px;text-align:left;text-decoration:underline}
+.journal-card-recovery {padding-bottom:12px}
+.journal-card-recovery > button, .journal-card-recovery > .cal-receipt button {min-height:44px}
+.journal-card-recovery > button {display:block}
 .family-calendar .cal-month-picker {position:relative;display:grid;place-items:center;min-height:44px}
 .family-calendar .cal-month-picker input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .family-calendar .cal-month-picker:focus-within {outline:2px solid #54778d;border-radius:10px}

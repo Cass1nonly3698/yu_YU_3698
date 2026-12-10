@@ -39,7 +39,7 @@
     </script>
     <link rel="stylesheet" href="assets/css/fry-journal.css?v=4">
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
-    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=5">
+    <link rel="stylesheet" href="assets/css/couple-calendar.css?v=6">
 <link rel="stylesheet" href="assets/css/weather-meter.css?v=1">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
@@ -982,20 +982,39 @@
                                                 class="ui-template-message-block ui-template-message-block-bottom">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
-                                            <div v-if="cardPair(msg,index) && !chatHistory[index-1].journalDrafts?.some(d => d.cardSource?.id===msg.id)" class="cal-receipts">
-                                                <button v-if="journalCardPicker?.id!==msg.id" type="button" class="text-xs" @click="openJournalCard(msg,index)">从卡片选段补存手札</button>
-                                                <article v-else class="cal-receipt">
-                                                    <label>选中爹地亲笔的留言
+                                            <div v-if="cardPair(msg,index)" class="cal-receipts journal-card-recovery">
+                                                <article v-if="journalCardPicker?.id===msg.id" class="cal-receipt">
+                                                    <label>长按选取爹地的留言
                                                         <textarea readonly rows="5" class="w-full" aria-label="卡片原文（可选取）" :value="journalCardPicker.plain"
-                                                            @select="journalCardPicker.start=$event.target.selectionStart;journalCardPicker.end=$event.target.selectionEnd"></textarea>
+                                                            style="user-select:text;-webkit-user-select:text;font-size:16px" :data-journal-source="msg.id"
+                                                            @focus="journalCardPicker.start=-1;journalCardPicker.end=-1" @select="captureJournalSelection($event.target)" @selectionchange="captureJournalSelection($event.target)"
+                                                            @touchend="captureJournalSelection($event.target)" @pointerup="captureJournalSelection($event.target)"
+                                                            @keyup="captureJournalSelection($event.target)" @blur="captureJournalSelection($event.target,true)"></textarea>
                                                     </label>
-                                                    <small v-if="journalCardPicker.end>journalCardPicker.start">已选 {{journalCardPicker.end-journalCardPicker.start}} 个字符</small>
-                                                    <label>写入方式 <select v-model="journalCardPicker.action"><option value="create">新写一篇</option><option value="append">补写已有篇目</option></select></label>
-                                                    <label v-if="journalCardPicker.days.length">剧情日期 <select v-model="journalCardPicker.day"><option value="">请选择日期</option><option v-for="d in journalCardPicker.days" :key="d">{{d}}</option></select></label>
-                                                    <small v-else>原对话缺少可核对的日期，可先选取并复制原稿。</small>
-                                                    <button type="button" :disabled="!journalCardPicker.day || journalCardPicker.end<=journalCardPicker.start || !!journalRecoveryBusy" @click="saveJournalSelection(msg,index)">补存选中留言</button>
-                                                    <button type="button" @click="journalCardPicker=null">收起</button>
+                                                    <label>待补存原文
+                                                        <textarea rows="4" class="w-full" style="font-size:16px" aria-label="待补存原文" placeholder="也可以在这里粘贴卡片中的一段原文"
+                                                            :readonly="journalCardPicker.saving" v-model="journalCardPicker.excerpt" @input="journalCardPicker.feedback=''"></textarea>
+                                                    </label>
+                                                    <small>待补存 {{ Array.from(journalCardPicker.excerpt).length }} 字</small>
+                                                    <label>写入方式 <select v-model="journalCardPicker.action" :disabled="journalCardPicker.saving"><option value="create">新写一篇</option><option value="append">补写已有篇目</option></select></label>
+                                                    <label v-if="journalCardPicker.days.length">剧情日期 <select v-model="journalCardPicker.day" :disabled="journalCardPicker.saving" @change="journalCardPicker.feedback=''"><option value="">请选择日期</option><option v-for="d in journalCardPicker.days" :key="d">{{d}}</option></select></label>
+                                                    <label v-else>剧情日期 <input type="date" aria-label="剧情日期" :max="journalCardPicker.latestDay" v-model="journalCardPicker.day" :disabled="journalCardPicker.saving" @input="journalCardPicker.feedback=''"> <small>原对话缺少可核对的日期，请根据剧情手动选择日期。</small></label>
+                                                    <small role="status" aria-live="polite">{{journalCardPicker.feedback}}</small>
+                                                    <button type="button" :disabled="journalCardPicker.saving" @click="saveJournalSelection(msg,index)">{{journalCardPicker.saving?'正在补存…':'补存选中留言'}}</button>
+                                                    <button type="button" :disabled="journalCardPicker.saving" @click="journalCardPicker=null">收起</button>
                                                 </article>
+                                                <template v-else v-for="draft in [cardDraftAt(msg,index)]">
+                                                    <article v-if="draft" class="cal-receipt">
+                                                        <strong role="status" aria-live="polite">{{draft.status || (journalRecoveryBusy===draft.id?'正在补存…':journalRecoveryTarget?.draft===draft.id?journalRecoveryTarget.label:'尚未写入手札 · '+draft.error)}}</strong>
+                                                        <template v-if="!draft.status && !draft.readOnly">
+                                                            <select v-if="journalRecoveryTarget?.draft===draft.id" v-model="journalRecoveryTarget.selected" :aria-label="journalRecoveryTarget.label">
+                                                                <option value="">请选择</option><option v-for="item in journalRecoveryTarget.options" :key="item.value" :value="item.value">{{item.label}}</option>
+                                                            </select>
+                                                            <button type="button" :disabled="!!journalRecoveryBusy" @click="retryJournalDraft(chatHistory[index-1],draft)">继续补存原稿</button>
+                                                        </template>
+                                                    </article>
+                                                    <button v-else type="button" class="text-xs" @click="openJournalCard(msg,index)">从卡片选段补存手札</button>
+                                                </template>
                                             </div>
                                             <div v-if="msg.responseError" class="response-error-text px-4 py-3"
                                                 :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
