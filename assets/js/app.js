@@ -4593,7 +4593,7 @@ const app = createApp({
             return msgArray;
         };
 
-        const buildActiveToolDefinitions = (tools) => tools.map(tool => ((globalThis.CoupleCalendarChat?.tools.includes(tool) || globalThis.FryChat?.tools.includes(tool)) && tool.definition) || ({
+        const buildActiveToolDefinitions = (tools) => tools.map(tool => ((globalThis.CoupleCalendarChat?.tools.includes(tool) || tool.type==='family-journal') && tool.definition) || ({
             type: 'function',
             function: {
                 name: tool.callName,
@@ -5364,7 +5364,7 @@ const app = createApp({
                                                 : '两人已确认唯一的约定。调用 family_calendar_record，只传 action=create、title='+invitation.title+'、date='+JSON.stringify(invitation.date)+(invitation.time?'、time='+invitation.time:'')+'。日期已按提议时的本地日期核实。';
                                             contextMessage.content+='\n'+instruction;
                                         }
-                                    }else requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.tools:[])];
+                                    }else requestTools=[...requestTools,...(info.relevant?CoupleCalendarChat.tools:[]),...(fryRelevant?FryChat.toolsFor(userQuery):[])];
                                 }
                             }
                         } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
