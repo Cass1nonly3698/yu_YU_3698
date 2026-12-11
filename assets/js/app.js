@@ -4543,8 +4543,10 @@ const app = createApp({
             } else {
                 // 如果是 AI 消息，删除它（及之后）然后重新生成
                 confirmAction('确定要重新生成这条消息吗？该楼层的记忆将被清除。', async () => {
+                    try { await preserveSkippedCalendarSources(index); }
+                    catch(err){showToast(err.message,'warning');return;}
                     startRegenerationStatus();
-                abortConversationBackgroundWork();
+                    abortConversationBackgroundWork();
                     // 计算被删除区间的 assistant 轮次，只删除 >= 该轮次的记忆
                     const snapshot = await ensureConversationMessageIds();
                     syncMemoryConversationBindings(snapshot, { backfill: true });
@@ -4593,7 +4595,7 @@ const app = createApp({
             return msgArray;
         };
 
-        const buildActiveToolDefinitions = (tools) => tools.map(tool => ((globalThis.CoupleCalendarChat?.tools.includes(tool) || tool.type==='family-journal') && tool.definition) || ({
+        const buildActiveToolDefinitions = (tools) => tools.map(tool => (['family-calendar','family-journal'].includes(tool.type) && tool.definition) || ({
             type: 'function',
             function: {
                 name: tool.callName,
@@ -5324,39 +5326,49 @@ const app = createApp({
 
                 if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
                     const previous=chatHistory.value[latestUserIndex-1];
-                    const crossWorld=message=>message?.worldDiscussion || window.CoupleCalendarChat.offWorld(String(message?.content || ''),storyBranches.value);
+                    const crossWorld=journalForeign;
                     const calendarEligible=!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历|主线成长手札/.test(userQuery));
                     const stamp=calendarClock().display;
                     const turn={world:requestBranch,owner:generationCharacterId,today:stamp.localMinute.slice(0,10),zone:stamp.zone,
                         source:String(latestUserMessage.id),text:userQuery};
                     const ready=()=>startupChatReady.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') && sameScope() && !storyBranchSwitching.value;
-                    if(calendarEligible){
-                        try{
+                    const forcedOther=activeToolDepth===0 && requestTools.length>0 && getActiveToolAggressiveness()==='force';
+                    if(calendarEligible && !mailbox){
+                        try {
                             const data=await CoupleCalendar.read(getMainDb());
-                            const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,
-                                String(previous?.content || '').slice(-440));
-                            const invitation=activeToolDepth===0 && allowFurtherTools
-                                ? ShoreFamilyInvitation.resolve(chatHistory.value,latestUserIndex,crossWorld) : null;
-                            if (sameScope() && (info.prompt || invitation)) {
-                                messages=messages.slice();
-                                const firstUser=messages.findIndex(m=>m.role==='user');
-                                const contextMessage={role:'system',content:info.prompt};
-                                messages.splice(firstUser<0 ? 0 : firstUser,0,contextMessage);
-                                if((info.relevant || invitation) && allowFurtherTools) {
-                                    calendarTurn={...turn,data,invitation,current:()=>ready() && !crossWorld(latestUserMessage) && (!invitation || invitation.current())};
-                                    if(invitation){
-                                        if(activeToolPrompt)messages=messages.map(m=>m.role==='system' && m.content?.includes(activeToolPrompt)
-                                            ? {...m,content:m.content.replace(activeToolPrompt,'')} : m);
-                                        requestTools=[CoupleCalendarChat.tools[1]];
-                                        contextMessage.content+='\n两人已确认唯一的约定。调用 family_calendar_record，只传 action=create、title='+invitation.title+'、date='+JSON.stringify(invitation.date)+(invitation.time?'、time='+invitation.time:'')+'。日期已按提议时的本地日期核实。';
-                                    }else requestTools=[...requestTools,...CoupleCalendarChat.tools];
+                            const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,String(previous?.content || '').slice(-440));
+                            const current=()=>ready() && !crossWorld(latestUserMessage) &&
+                                !chatHistory.value.slice(latestUserIndex+1).some(row=>row.role==='user');
+                            if(current()){
+                                const notes=[info.prompt];
+                                if(allowFurtherTools && !forcedOther){
+                                    const sources=CoupleCalendarChat.semanticSources(chatHistory.value,latestUserIndex,messages,crossWorld);
+                                    const tools=CoupleCalendarChat.toolsFor(userQuery).filter(tool=>
+                                        tool.callName==='family_calendar_find' ||
+                                        (!recallTurn.calendarWriteHandled && (tool.callName!=='family_calendar_propose' || sources.some(s=>s.id===turn.source))));
+                                    requestTools=[...requestTools,...tools];
+                                    const anchor=CoupleCalendarChat.sourceEvidence(latestUserMessage);
+                                    calendarTurn={...turn,data,sources,current,anchor,today:anchor?.day || turn.today,zone:anchor?.zone || turn.zone};
+                                    if(tools.some(tool=>tool.callName==='family_calendar_propose')){
+                                        notes.push(CoupleCalendarChat.semanticPrompt(sources));
+                                        const ids=new Set(sources.map(row=>row.id));
+                                        const cards=CoupleCalendar.decisionStates(data,turn.owner)
+                                            .filter(({decision:d})=>ids.has(d.proposal) && ids.has(d.agreement))
+                                            .slice(-6).map(({decision:d,state})=>({proposal:d.proposal,agreement:d.agreement,state:calendarDecisionLabels[state]}));
+                                        if(cards.length)notes.push('本机确认卡状态：'+JSON.stringify(cards)+
+                                            '。补充待确认卡时沿用原提议；尊重已略过、已撤销或已保存的决定。');
+                                    }
+                                }
+                                const prompt=notes.filter(Boolean).join('\n');
+                                if(prompt){
+                                    messages=messages.slice();
+                                    const firstUser=messages.findIndex(m=>m.role==='user');
+                                    messages.splice(firstUser<0?0:firstUser,0,{role:'system',content:prompt});
                                 }
                             }
-                        } catch (_) { /* The ordinary chat remains usable if local calendar storage is unavailable. */ }
+                        } catch (_) { /* A failed local read must not interrupt an ordinary reply. */ }
                     }
-                    // Do not add optional journal tools to an unrelated mandatory-tool request.
-                    const forcedOther=activeToolDepth===0 && requestTools.some(t=>t.type!=='family-calendar') && getActiveToolAggressiveness()==='force';
-                    if(globalThis.FryChat && allowFurtherTools && !calendarTurn?.invitation && !forcedOther && ready() &&
+                    if(globalThis.FryChat && allowFurtherTools && !forcedOther && ready() &&
                         !journalForeign(latestUserMessage) && !journalForeign(previous)){
                         const journalDates=FryChat.dateContext(chatHistory.value,latestUserIndex,journalForeign,messages);
                         const previousText=previous?.content;
@@ -5368,7 +5380,7 @@ const app = createApp({
                         requestTools=[...requestTools,...tools];
                     }
                 }
-                if(activeToolDepth>0 && !activeToolPrompt && (!requestTools.some(t=>t.type==='family-journal') || recallTurn.journalWriteFinished))
+                if(activeToolDepth>0 && !activeToolPrompt && !requestTools.some(t=>t.callName==='family_calendar_propose') && (!requestTools.some(t=>t.type==='family-journal') || recallTurn.journalWriteFinished))
                     messages=[{role:'system',content:'本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。'},...messages];
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
                 const latestUserSlot = proactive ? -1 : messages.findIndex(message => message.role === 'user'
@@ -5550,19 +5562,17 @@ const app = createApp({
                         depth: activeToolDepth, closing: !allowFurtherTools,
                         visibleLength: visibleReplyLength
                     } : null,
-                    maxAttempts: proactive || calendarTurn?.invitation ? 1 : 3,
+                    maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
-                    tools: calendarTurn?.invitation
-                        ? [ShoreFamilyInvitation.definition(requestTools[0],calendarTurn.invitation)]
-                        : buildActiveToolDefinitions(requestTools),
-                    requireTool: !!calendarTurn?.invitation || activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
+                    tools: buildActiveToolDefinitions(requestTools),
+                    requireTool: activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
                         if (proactive && !proactive.isCurrent()) throw createAbortReason();
-                        const content = calendarTurn?.invitation || (!assistantMessage && !String(rawContent).trim()) ? '' : rawContent;
+                        const content = !assistantMessage && !String(rawContent).trim() ? '' : rawContent;
                         if (!content && !reasoning && !toolCalls?.length) return;
 
                         let seededContent = false;
@@ -5592,7 +5602,7 @@ const app = createApp({
                             isThinking.value = false;
                             collapseNativeReasoning(assistantMessage);
                         }
-                        if (toolCalls?.length && !calendarTurn?.invitation) syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
+                        if (toolCalls?.length) syncNativeActiveToolUis(assistantMessage, toolCalls, requestToolUis, requestTools);
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
@@ -5604,21 +5614,7 @@ const app = createApp({
                     const input=window.RPHubChannelCapacity.calibrationInput(responseResult.usage);
                     if(input!==null)capacity.record(measurement,input);
                 }
-                if(calendarTurn?.invitation){
-                    // The confirmed calendar action uses its transaction receipt as the reply.
-                    if(!calendarTurn.current())throw createAbortReason();
-                    if(responseResult.toolCalls.length!==1 || ['length','content_filter'].includes(responseResult.finishReason))
-                        throw Error('没有收到完整的家庭记录操作，本轮未写入');
-                    const native=responseResult.toolCalls[0],parsed=parseNativeActiveToolCall(native,requestTools);
-                    if(parsed.error)throw Error(parsed.error);
-                    assistantMessage=ensureAssistantMessage();
-                    const result=await runCalendarTool(parsed,calendarTurn,assistantMessage,requestSignal);
-                    assistantMessage.content=result.state;
-                    syncNativeActiveToolUis(assistantMessage,[native],requestToolUis,requestTools,true);
-                    const ui=[...requestToolUis.values()][0];
-                    if(ui){ui.status='done';ui.resultCount=1;ui.resultText=JSON.stringify({status:'ok',results:[result]});}
-                    stampReplyTime();
-                } else if (!responseResult.isStream) {
+                if (!responseResult.isStream) {
                     const { content, reasoning } = responseResult;
                     isThinking.value = !!(reasoning && !content);
                     if (content || reasoning) {
@@ -5637,7 +5633,7 @@ const app = createApp({
                     }
                 }
                 if (mailbox && responseResult.toolCalls.length) throw new Error('留言不执行剧情工具，本次不保存');
-                if (responseResult.toolCalls.length && !calendarTurn?.invitation) {
+                if (responseResult.toolCalls.length) {
                     assistantMessage = ensureAssistantMessage();
                     syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
                     toolResponse = responseResult;
@@ -7348,6 +7344,118 @@ const app = createApp({
             } finally { journalRecoveryBusy.value = ''; }
         }
 
+        // The decision belongs to the mainline user turn and survives replacing its reply.
+        const calendarDecisionCards=Vue.shallowRef(new Map());
+        const calendarDecisionLabels={pending:'等你确认',written:'已新增',skipped:'已略过',undone:'已撤销'};
+        let calendarRefresh=0;
+        function calendarCardsFor(msg) {
+            if(msg.role==='user')return calendarDecisionCards.value.get(String(msg.id));
+            if(msg.role==='assistant')return msg.calendarActions;
+        }
+        function decisionCard(result) {
+            const d=result.decision, value=d.cmd.value;
+            return {owner:d.owner,source:d.source,request:d.id,decisionId:d.id,rev:d.rev,evidence:d.evidence,
+                label:'夫妻日历 · '+calendarDecisionLabels[result.state],title:value.title,pending:result.state==='pending',
+                detail:[value.date,value.time,value.zone,value.timing,value.note].filter(Boolean).join(' · '),
+                change:result.state==='written'?{id:result.change.id,event:result.change.event}:null,
+                confirmedBy:result.change?.confirmedBy};
+        }
+        async function refreshCalendarDecisions() {
+            const epoch=++calendarRefresh, owner=currentCharacter.value?.uuid;
+            if(!startupChatReady.value || !owner || activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID){
+                calendarDecisionCards.value=new Map();
+                return;
+            }
+            const data=await CoupleCalendar.read(getMainDb());
+            if(epoch!==calendarRefresh || owner!==currentCharacter.value?.uuid || activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID)return;
+            const cards=new Map();
+            for(const result of CoupleCalendar.decisionStates(data,owner)){
+                const card=decisionCard(result);
+                if(!cards.has(card.source))cards.set(card.source,[]);
+                cards.get(card.source).push(card);
+            }
+            calendarDecisionCards.value=cards;
+        }
+        const refreshVisibleCalendar=()=>{
+            if(!document.hidden && currentView.value==='chat')refreshCalendarDecisions().catch(()=>{});
+        };
+        function calendarRows(ids,ordered=true) {
+            const wanted=new Set(ids);
+            const history=chatHistory.value, rows=history.filter(row=>wanted.has(String(row.id)));
+            if(!rows.length || rows.length!==ids.length || new Set(rows.map(row=>String(row.id))).size!==ids.length ||
+                rows.some((row,i)=>(ordered && String(row.id)!==ids[i]) || row.proactive || row.responseError))
+                throw Error('原约定的主线消息已变化，请重新核对');
+            for(let i=history.indexOf(rows[0]),last=history.indexOf(rows.at(-1));i<=last;i++){
+                if(journalForeign(history[i]))throw Error('原约定的来源跨越了番外或梦境，请重新核对');
+            }
+            return rows;
+        }
+        async function prepareCalendarDecision(ctx,args,current) {
+            const pending=ctx.data.decisions?.find(d=>d.owner===ctx.owner && d.state==='pending' &&
+                d.proposal===args.proposal && !d.keys.includes(ctx.source));
+            let previousValue=pending?.cmd.value;
+            if(pending?.dateSource){
+                const [dateRow]=calendarRows([pending.dateSource]);
+                previousValue={...previousValue,dateZone:CoupleCalendarChat.sourceEvidence(dateRow)?.zone || ''};
+            }
+            const plan=CoupleCalendarChat.semanticProposal(ctx.sources,args,previousValue);
+            const ids=new Set(plan.sourceIds);
+            if(chatHistory.value.some(row=>row.calendarActions?.some(card=>card.owner===ctx.owner &&
+                ids.has(card.source) && skippedLegacyCreate(card))))throw Error('这段约定已略过，不能重复新增');
+            const previousEvidence=new Map(pending?.evidence.map(item=>[item.id,item]));
+            for(const id of previousEvidence.keys())ids.add(id);
+            const rows=calendarRows([...ids],false);
+            const snapshots=rows.map(row=>{
+                const id=String(row.id), stamp=CoupleCalendarChat.sourceStamp(row);
+                const sent=ctx.sources.find(s=>s.id===id);
+                if(sent && (row.content!==sent.rawText || stamp!==sent.sourceStamp))throw Error('原约定已变化，请重新核对');
+                return {id,role:row.role,content:row.content,stamp};
+            });
+            const evidence=await Promise.all(rows.map(async (row,i)=>{
+                const {id,role}=snapshots[i], prior=previousEvidence.get(id);
+                const fingerprint=await sourceFingerprint(CoupleCalendarChat.sourceSignature(row));
+                if(prior && (prior.role!==role || prior.fingerprint!==fingerprint))throw Error('先前确认卡的原文已变化，请重新核对');
+                return {id,role,fingerprint};
+            }));
+            const orderedIds=snapshots.map(row=>row.id);
+            const guard=()=>current() && calendarRows(orderedIds).every((row,i)=>
+                row.content===snapshots[i].content && CoupleCalendarChat.sourceStamp(row)===snapshots[i].stamp);
+            const result=await CoupleCalendar.offer(getMainDb(),ctx.owner,{
+                source:ctx.source,proposal:plan.proposal,agreement:plan.agreement,
+                dateSource:plan.dateSource || pending?.dateSource || '',cmd:plan.cmd,evidence,expectedRev:pending?.rev || 0
+            },guard);
+            await refreshCalendarDecisions();
+            const card=decisionCard(result);
+            return {state:card.label,title:card.title,details:card.detail,saved:result.state==='written',
+                instruction:card.pending?'请用户核对并点击确认，当前尚未写入日历。':'只说明此项实际回执。'};
+        }
+        async function reviewCalendarDecision(msg,card,action) {
+            const valid=()=>currentCharacter.value?.uuid===card.owner && activeStoryBranchId.value===STORY_BRANCH_MAIN_ID &&
+                !storyBranchSwitching.value && !localStorage.getItem('rp_hub_full_backup_pending_v1') &&
+                msg.role==='user' && String(msg.id)===card.source && chatHistory.value.includes(msg);
+            try {
+                if(!valid())throw Error('主线或角色已变化');
+                let proof=()=>true;
+                if(action==='confirm'){
+                    const ids=card.evidence.map(item=>item.id);
+                    const signatures=calendarRows(ids).map(CoupleCalendarChat.sourceSignature);
+                    const hashes=await Promise.all(signatures.map(sourceFingerprint));
+                    if(hashes.some((hash,i)=>hash!==card.evidence[i].fingerprint))throw Error('原约定已变化，请重新核对');
+                    proof=d=>d.evidence.length===ids.length && calendarRows(ids).every((row,i)=>
+                        CoupleCalendarChat.sourceSignature(row)===signatures[i] && row.role===d.evidence[i].role &&
+                        d.evidence[i].id===ids[i] && d.evidence[i].fingerprint===hashes[i]);
+                }
+                if(action==='undo'){
+                    const target=card.change;
+                    await CoupleCalendar.write(getMainDb(),card.owner,{scope:'undo',id:target.event,rev:target.id,target:target.id},
+                        {by:'user',source:card.source},valid);
+                }else{
+                    await CoupleCalendar.decide(getMainDb(),card.owner,card.decisionId,card.rev,action,d=>valid() && proof(d));
+                }
+            } catch(err){showToast(err.message,'warning');}
+            finally {await refreshCalendarDecisions().catch(()=>{});}
+        }
+
         const receiptLabel = c => c.scope==='create'?'夫妻日历 · 已新增':'夫妻日历 · 已修改';
         function calendarWritten(card,result) {
             card.pending=false;
@@ -7365,7 +7473,10 @@ const app = createApp({
                 if(!current())throw new Error('主线会话已变化');
                 return CoupleCalendarChat.search(data,ctx.owner,a,ctx.today);
             }
-            const plan=CoupleCalendarChat.proposal(ctx.data,ctx,a);
+            if(toolCall.tool.callName==='family_calendar_propose')
+                return prepareCalendarDecision(ctx,a,current);
+            if(toolCall.tool.callName!=='family_calendar_record')throw Error('日历工具未开放');
+            const plan=CoupleCalendarChat.maintenanceProposal(ctx.data,ctx,a);
             const {cmd,prior}=plan;
             const value=cmd?.value || prior.value;
             const request=plan.request || prior.request;
@@ -7382,7 +7493,7 @@ const app = createApp({
                 if(!saved || !current())throw new Error('原日历记录已变化，请重新查看');
                 result={change:saved,undone:latest.changes.some(c=>c.target===saved.id),duplicate:true};
             }
-            else if(plan.direct) result=await CoupleCalendar.write(getMainDb(),ctx.owner,cmd,{by:'character',source:ctx.source,request},current);
+            else if(plan.direct && cmd.scope!=='create') result=await CoupleCalendar.write(getMainDb(),ctx.owner,cmd,{by:'character',source:ctx.source,request},current);
             if(result)calendarWritten(card,result);
             else Object.assign(card,{label:'夫妻日历 · 等你确认',pending:true,cmd});
             const existing=actions.find(x=>x.request===request);
@@ -7395,6 +7506,7 @@ const app = createApp({
                 !localStorage.getItem('rp_hub_full_backup_pending_v1');
         }
         async function confirmCalendarCard(msg,card) {
+            if(card.decisionId)return reviewCalendarDecision(msg,card,'confirm');
             if(!card.pending || !validCalendarCard(msg,card))return;
             const userMsg=chatHistory.value.find(m=>m.role==='user' && String(m.id)===card.source);
             try {
@@ -7407,12 +7519,34 @@ const app = createApp({
                 await saveChatHistoryNow();
             } catch(err){showToast(err.message,'warning');}
         }
+        function skippedLegacyCreate(card) {
+            if(card.pending || card.label!=='夫妻日历 · 已略过')return false;
+            try {
+                const [source,action]=JSON.parse(card.request);
+                return source===card.source && action==='create';
+            } catch {return false;}
+        }
+        async function preserveSkippedCalendarSources(index) {
+            if(activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID)return;
+            const owner=currentCharacter.value?.uuid;
+            for(const row of chatHistory.value.slice(index)){
+                for(const card of row.calendarActions || []){
+                    if(card.owner===owner && skippedLegacyCreate(card))
+                        await CoupleCalendar.skipLegacy(getMainDb(),owner,card.source,()=>validCalendarCard(row,card));
+                }
+            }
+        }
         async function dismissCalendarCard(msg,card) {
+            if(card.decisionId)return reviewCalendarDecision(msg,card,'skip');
             if(!validCalendarCard(msg,card) || !card.pending)return;
-            card.pending=false;card.label='夫妻日历 · 已略过';delete card.cmd;
-            await saveChatHistoryNow();
+            try {
+                if(card.cmd?.scope==='create')await CoupleCalendar.skipLegacy(getMainDb(),card.owner,card.source,()=>validCalendarCard(msg,card));
+                card.pending=false;card.label='夫妻日历 · 已略过';delete card.cmd;
+                await saveChatHistoryNow();
+            } catch(err){showToast(err.message,'warning');}
         }
         async function undoCalendarCard(msg,card) {
+            if(card.decisionId)return reviewCalendarDecision(msg,card,'undo');
             if(!card.change || !validCalendarCard(msg,card))return;
             try {
                 const target=card.change;
@@ -7452,6 +7586,12 @@ const app = createApp({
                                 await keepJournalDraft(calendarTurn?.journal,{action:args.action,text:args.text},reason,false,true);
                             }
                             throw Error(reason);
+                        }
+                        if (['family_calendar_propose','family_calendar_record'].includes(call.function.name)) {
+                            const writes=response.toolCalls.filter(x=>['family_calendar_propose','family_calendar_record'].includes(x.function.name));
+                            if(writes.length!==1 || recallTurn.calendarWriteHandled || ['length','content_filter'].includes(response.finishReason))
+                                throw Error('日历候选不完整或包含多个写入请求，请先核对一个约定。');
+                            recallTurn.calendarWriteHandled=true;
                         }
                         if (toolCall.error) throw new Error(toolCall.error);
                         if (!['family-calendar','family-journal'].includes(toolCall.tool.type) && !getEnabledActiveTools().some(tool => tool.callName === call.function.name)) throw new Error('该工具已关闭');
@@ -9214,6 +9354,12 @@ const app = createApp({
         // Lifecycle
         let cottageController = null;
         const startupChatReady = ref(false);
+        watch([startupChatReady,()=>currentCharacter.value?.uuid,activeStoryBranchId,currentView],()=>{
+            calendarDecisionCards.value=new Map();
+            refreshVisibleCalendar();
+        });
+        onMounted(()=>window.addEventListener('focus',refreshVisibleCalendar));
+        onBeforeUnmount(()=>window.removeEventListener('focus',refreshVisibleCalendar));
         const residenceRevision = () => [currentCharacter.value?.uuid,activeStoryBranchId.value,chatHistory.value.length,chatHistory.value.at(-1)?.id].join('|');
         const finishStartupChat = () => {
             if (startupChatReady.value) return;
@@ -10077,7 +10223,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,journalCardPicker,cardPair,cardDraftAt,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,journalCardPicker,cardPair,cardDraftAt,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
