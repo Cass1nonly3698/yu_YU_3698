@@ -75,7 +75,8 @@ async function main(){
    requests.push(body);
    let msg={role:'assistant',content:'今天的约定我们一起来记。'};
    if(pending){
-    const use=pending;pending=null;
+    const queued=pending;pending=null;
+    const use=typeof queued==='function'?await queued():queued;
     msg={role:'assistant',content:null,tool_calls:[{id:'mock-'+(++serial),type:'function',function:{name:use.name,arguments:JSON.stringify(use.args)}}]};
    }else{
     const result=body.messages.findLast(m=>m.role==='tool' && m.tool_call_id?.startsWith('mock-'));
@@ -85,13 +86,17 @@ async function main(){
   });
   await appEval(page,(a,url)=>{Object.assign(a.settings,{apiUrl:url,apiKey:'synthetic-calendar',model:'calendar-mock',stream:false,preventTruncation:false,uiTemplateEnabled:false,activeToolAggressiveness:'adaptive'});},api);
   const send=async(text,name,args)=>{
-   const before=requests.length;received=null;pending=name?{name,args}:null;
+   const before=requests.length;received=null;pending=typeof name==='function'?name:name?{name,args}:null;
    await appEval(page,async(a,text)=>{a.userInput=text;await a.sendMessage();},text);
    await page.waitForFunction(()=>!document.querySelector('#app').__vue_app__._container._vnode.component.proxy.isConversationBusy);
    assert.ok(requests.length>before,'expected synthetic request');
    return requests[before];
   };
   const find='family_calendar_find',record='family_calendar_record';
+  const prepare=(title,relative)=>async()=>{
+   const source=await appEval(page,a=>String(a.chatHistory.findLast(m=>m.role==='user').id));
+   return {name:'family_calendar_propose',args:{title,proposal:source,agreement:source,...(relative?{dateSource:source,dateQuote:relative}:{})}};
+  };
   const first=await send('今天我们有什么安排？',find,{from:date,to:date});
   assert.ok(first.tools.some(t=>t.function.name===find));
   assert.ok(first.messages.some(m=>typeof m.content==='string' && m.content.includes('未来七天截至 2026-12-11') && m.content.includes('遂遂的家庭检查')));
@@ -99,11 +104,13 @@ async function main(){
   await send('查一下 2022-12-10 的日历',find,{from:'2022-12-10',to:'2022-12-10'});assert.equal(received.results[0].results[0].title,'相遇纪念日');
   await send('挑相框什么时候去？',find,{name:'挑相框'});assert.equal(received.results[0].results[0].timing,'日期待定');
   pass.push('主线真实组包、今日及未来七天、按历史日期和事项名查询');
-  const a={action:'create',title:'到海边散步',date:'2026-12-05',category:'未来安排'};
-  await send('帮我记下明天到海边散步。',record,a);
-  assert.match(received.results[0].state,/已新增/);
-  assert.equal((await rows()).filter(c=>c.by==='character').length,1);
+  const shoreCandidate=prepare('到海边散步','明天');
+  await send('帮我记下明天到海边散步。',shoreCandidate);
+  assert.match(received.results[0].state,/确认/);
+  assert.equal((await rows()).filter(c=>c.by==='character').length,0);
+  await page.locator('.cal-receipt').last().getByRole('button',{name:'确认写入日历'}).click();
   await page.locator('.cal-receipt').last().getByText(/已新增/).waitFor();
+  assert.equal((await rows()).filter(c=>c.by==='character').length,1);
   await page.waitForFunction(()=>{
    const el=[...document.querySelectorAll('.cal-receipt')].at(-1), scroller=el?.closest('.cottage-message-scroll');
    if(!el || !scroller)return false;
@@ -117,7 +124,7 @@ async function main(){
   });
   await page.evaluate(async()=>{await Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));});
   await png('04-主线共同记录');
-  pending={name:record,args:a};received=null;
+  pending=shoreCandidate;received=null;
   const count=requests.length, regenerationCall='mock-'+(serial+1);
   const regenerated=page.waitForResponse(resp=>resp.url().startsWith(api) && resp.url().endsWith('/chat/completions') &&
     resp.request().postDataJSON().messages.some(m=>m.role==='tool' && m.tool_call_id===regenerationCall),{timeout:15000});
@@ -125,7 +132,7 @@ async function main(){
   await regenerated;
   await page.waitForFunction(()=>!document.querySelector('#app').__vue_app__._container._vnode.component.proxy.isConversationBusy && document.querySelector('.cal-receipt'));
   assert.ok(requests.length>=count+2);assert.equal((await rows()).filter(c=>c.by==='character').length,1);
-  assert.ok(received.results[0].duplicate);
+  assert.match(received.results[0].state,/已新增|已写入|已保存/);
   const added=(await rows()).find(c=>c.by==='character');
   await send('请把到海边散步改到后天。',record,{action:'edit',id:added.event,target:'到海边散步',date:'2026-12-06'});
   assert.match(received.results[0].state,/已修改/);
@@ -133,10 +140,10 @@ async function main(){
   await page.locator('.cal-receipt').last().getByText(/已撤销/).waitFor();
   pass.push('原生工具新增与改期、真实提交标记、重新生成去重及聊天内撤销');
   const before=(await rows()).length;
-  await send('如果明天去画室，要不要记个约定？',record,{...a,title:'画室参观'});
-  assert.equal((await rows()).length,before);assert.equal(received.status,'error');
-  await send('我们商量好一起吃午饭啦，日历里可以留个位置。',record,{action:'create',title:'一起吃午饭',timing:'日期待定'});
-  assert.match(received.results[0].state,/等你确认/);assert.equal((await rows()).length,before);
+  const hypothetical=await send('如果明天去画室，要不要记个约定？');
+  assert.notEqual(hypothetical.tool_choice,'required');assert.equal((await rows()).length,before);
+  await send('我们商量好一起吃午饭啦，日历里可以留个位置。',prepare('一起吃午饭'));
+  assert.match(received.results[0].state,/确认/);assert.equal((await rows()).length,before);
   await page.locator('.cal-receipt').last().getByRole('button',{name:'确认写入日历'}).click();
   await page.locator('.cal-receipt').last().getByText(/已新增/).waitFor();
   assert.equal((await rows()).length,before+1);
@@ -147,7 +154,7 @@ async function main(){
     return put.apply(this,arguments);
    };
   });
-  await send('帮我记下明天去画展。',record,{...a,title:'去画展'});
+  await send('帮我记下明天去画展。',prepare('去画展','明天'));
   assert.equal(received.status,'error');assert.equal((await rows()).length,before+1);
   assert.equal(await page.locator('.cal-receipt').filter({hasText:'去画展'}).count(),0);
   pass.push('模拟配额耗尽的实际写入失败，数据库和聊天成功回执均为零新增');

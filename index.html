@@ -932,8 +932,8 @@
                                                     </template>
                                                 </article>
                                             </div>
-                                            <div v-if="activeStoryBranchId==='main' && msg.role==='assistant' && msg.calendarActions?.length" class="cal-receipts">
-                                                <article v-for="card in msg.calendarActions" :key="card.request" class="cal-receipt">
+                                            <div v-if="activeStoryBranchId==='main' && calendarCardsFor(msg)?.length" class="cal-receipts">
+                                                <article v-for="card in calendarCardsFor(msg)" :key="card.request" class="cal-receipt">
                                                     <strong>{{card.label}}</strong><span>{{card.title}}</span>
                                                     <small>{{String(card.detail || '').split(' · ').map(CoupleStatusLabel).join(' · ')}}</small><small v-if="card.change">记录人 · 祁煜{{card.confirmedBy==='user'?' · 已由你确认':''}}</small>
                                                     <button v-if="card.pending" type="button" @click="confirmCalendarCard(msg,card)">确认写入日历</button>

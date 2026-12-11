@@ -16,7 +16,7 @@ const {launch,syntheticFixture,appEval}=require('./residence-harness.cjs');
             if(!r.request().url().endsWith('/chat/completions'))return r.fulfill({json:{data:[]}});
             const packet=r.request().postDataJSON();packets.push(packet);await onRequest?.();
             const result=resultFor(packet);
-            const queued=replies.shift(),next=typeof queued==='function'?queued(result):queued;
+            const queued=replies.shift(),next=typeof queued==='function'?await queued(result):queued;
             const receipt=result?.results?.[0]?.repeated?'未重复写入':'合成应答';
             const message=next?.name?{role:'assistant',content:null,tool_calls:[{id:'sample-'+packets.length,type:'function',
                 function:{name:next.name,arguments:JSON.stringify(next.args)}}]}:{role:'assistant',content:next?.text||receipt};
@@ -47,17 +47,26 @@ const {launch,syntheticFixture,appEval}=require('./residence-harness.cjs');
             return resultFor(packets.at(-1));
         };
         const journal=(action,text,day)=>({name:'fry_journal_write',args:{action,text,...(day?{day}:{})}});
-        const record={name:'family_calendar_record',args:{action:'create',title:'看展',date:'2026-12-10'}};
+        const record=async()=>({name:'family_calendar_propose',args:{title:'看展',proposal:'offer-exhibit',
+            agreement:await appEval(page,a=>String(a.chatHistory.findLast(m=>m.role==='user').id)),
+            dateSource:'offer-exhibit',dateQuote:'明天'}});
         const offer=content=>setPrev([['assistant',content]]);
         await appEval(page,a=>a.openResidenceEntry('chat'));
-        await setPrev([['assistant','明天一起看展','2026-12-09T23:55']]);
-        let packet=await send('好呀',record);assert.equal(packet.tool_choice,'required');assert.equal(packet.tools.length,1);
-        let state=await read();const event=state.changes.find(c=>c.value?.title==='看展');assert.equal(event.value.date,'2026-12-10');
-        assert.ok(state.last.calendarActions[0].change);
-        await setPrev([['assistant','明天一起看展','2026-12-09T23:55']]);
-        await send('好呀',record);assert.equal((await read()).changes.filter(c=>c.value?.title==='看展').length,1);
+        await setPrev([['assistant','明天一起看展','2026-12-09T23:55',{id:'offer-exhibit'}]]);
+        let packet=await send('好呀',record);
+        const offered=packet.tools.map(t=>t.function.name);
+        assert.notEqual(packet.tool_choice,'required');
+        assert.ok(offered.includes('family_calendar_find') && offered.includes('family_calendar_propose') && offered.includes('fry_journal_find'));
+        assert.ok(!offered.includes('family_calendar_record'));
+        assert.equal((await read()).changes.filter(c=>c.value?.title==='看展').length,0);
+        await page.getByRole('button',{name:'确认写入日历'}).click();
+        await page.getByText(/夫妻日历 · 已新增/).first().waitFor();
+        let state=await read();const event=state.changes.find(c=>c.value?.title==='看展');
+        assert.equal(event.value.date,'2026-12-10');
+        await regenerate(record);
+        assert.equal((await read()).changes.filter(c=>c.value?.title==='看展').length,1);
         await page.getByRole('button',{name:'撤销这次修改'}).first().click();
-        await page.getByText('夫妻日历 · 已撤销',{exact:true}).waitFor();
+        await page.getByText(/夫妻日历 · 已撤销/).first().waitFor();
         assert.ok((await read()).changes.some(c=>c.target===event.id));
         const question='祁煜把手札摊开，蘸了蘸墨，让顺顺看看要把哪个瞬间留给宝宝。';
         const scene=[
