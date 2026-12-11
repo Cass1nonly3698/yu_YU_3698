@@ -7409,6 +7409,10 @@ const app = createApp({
         }
         async function dismissCalendarCard(msg,card) {
             if(!validCalendarCard(msg,card) || !card.pending)return;
+            if(card.cmd?.scope==='create'){
+                try {await CoupleCalendar.skipLegacy(getMainDb(),card.owner,card.source,()=>validCalendarCard(msg,card));}
+                catch(err){showToast(err.message,'warning');return;}
+            }
             card.pending=false;card.label='夫妻日历 · 已略过';delete card.cmd;
             await saveChatHistoryNow();
         }

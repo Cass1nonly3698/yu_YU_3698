@@ -96,7 +96,20 @@
         return matches;
     }
     const yearOf = date => Number(date.slice(0,4));
-    function append(data, owner, cmd, meta) {
+    function append(data, owner, cmd, meta = {}) {
+        if (meta.by === 'character' && cmd.scope === 'create' && meta.source) {
+            requireValue(!wasSkipped(data,owner,[meta.source]), '这段约定已略过，不能重复新增');
+            const decision = data.decisions?.find(d => d.owner === owner && d.keys.includes(meta.source));
+            requireValue(!decision, '这段对话已有确认卡或处理记录，请核对原卡');
+            // Older versions recorded undo as a change, before a separate decision existed.
+            const earlier = data.changes.filter(c=>c.owner===owner && c.by==='character' && c.scope==='create' &&
+                c.source===meta.source && c.request!==meta.request);
+            requireValue(!earlier.some(c=>data.changes.some(u=>u.scope==='undo' && u.target===c.id)),
+                '这段约定已撤销，不能重新新增');
+        }
+        return appendChange(data,owner,cmd,meta);
+    }
+    function appendChange(data, owner, cmd, meta) {
         requireValue(typeof owner === 'string' && owner.length && !owner.includes('__branch__'), '请选择主线角色');
         const {by = 'user', source = '', request = '', at = Date.now()} = meta;
         const events = index(data, owner);
@@ -195,7 +208,157 @@
             }
             e.rows.push(c); e.rev = c.id;
         }
+        validateDecisions(data);
         return data;
+    }
+    const messageId = id => typeof id === 'string' && id.length > 0 && id.length <= 512;
+    const mainOwner = owner => messageId(owner) && !owner.includes('__branch__');
+    const requestFor = id => JSON.stringify(['calendar-proposal',id]);
+    function wasSkipped(data,owner,keys) {
+        return data.legacySkips?.some(row => row.owner === owner && keys.includes(row.source));
+    }
+    function checkOffer(offer) {
+        const {source,proposal,agreement,cmd,evidence} = offer;
+        requireValue([source,proposal,agreement].every(messageId) && Array.isArray(evidence) &&
+            evidence.length > 0 && evidence.length <= 32, '候选缺少可核对的主线来源');
+        const sources = new Map();
+        for (const row of evidence) {
+            requireValue(row && messageId(row.id) && !sources.has(row.id) && ['user','assistant'].includes(row.role) &&
+                typeof row.fingerprint === 'string' && /^[0-9a-f]{64}$/.test(row.fingerprint) &&
+                Object.keys(row).every(k => ['id','role','fingerprint'].includes(k)), '候选的原消息标识无效或重复');
+            sources.set(row.id,row.role);
+        }
+        requireValue(sources.get(source) === 'user' && sources.has(proposal) && sources.has(agreement), '无法核对提议、同意和当前主线消息');
+        requireValue(cmd?.scope === 'create' && cmd.annual === false && Object.keys(cmd).every(k=>['scope','annual','value'].includes(k)) &&
+            cmd.value && Object.keys(cmd.value).every(k=>fields.includes(k)) && cmd.value.status === '已约定', '确认卡仅支持新增单次约定');
+        return {scope:'create',annual:false,value:details(cmd.value)};
+    }
+    function validateDecisions(data) {
+        if (data.legacySkips !== undefined) {
+            requireValue(Array.isArray(data.legacySkips), '日历略过记录无效');
+            const keys = new Set();
+            for (const row of data.legacySkips) {
+                const key = JSON.stringify([row?.owner,row?.source]);
+                requireValue(mainOwner(row?.owner) && messageId(row.source) && !keys.has(key), '日历略过来源无效或重复');
+                keys.add(key);
+            }
+        }
+        if (data.decisions === undefined) return;
+        requireValue(Array.isArray(data.decisions), '日历确认卡记录无效');
+        const ids = new Set(), occupied = new Set();
+        const changes = new Map(data.changes.map(c=>[c.id,c]));
+        for (const d of data.decisions) {
+            requireValue(d && messageId(d.id) && !ids.has(d.id) && mainOwner(d.owner) &&
+                Number.isSafeInteger(d.rev) && d.rev > 0 && ['pending','skipped','written'].includes(d.state),
+                '日历确认卡身份或版本无效');
+            checkOffer(d);
+            ids.add(d.id);
+            requireValue(Array.isArray(d.keys) && [d.source,d.proposal,d.agreement].every(k=>d.keys.includes(k)), '日历确认卡缺少来源');
+            for (const id of d.keys) {
+                const key = JSON.stringify([d.owner,id]);
+                requireValue(messageId(id) && !occupied.has(key), '日历确认卡来源被重复占用');
+                occupied.add(key);
+            }
+            if (d.state === 'written') {
+                const change = changes.get(d.changeId);
+                requireValue(change?.owner === d.owner && change.scope === 'create' && change.source === d.source &&
+                    change.by === 'character' && change.confirmedBy === 'user' && change.request === requestFor(d.id) &&
+                    !change.annual && fields.every(k=>change.value[k]===d.cmd.value[k]), '日历确认卡与实际写入回执不一致');
+            } else requireValue(d.changeId === undefined, '未写入的日历候选不能带有成功回执');
+        }
+    }
+    function decisionResult(data,decision,duplicate,lookup) {
+        const change = decision.changeId && (lookup ? lookup.byId.get(decision.changeId) :
+            data.changes.find(c=>c.owner===decision.owner && c.id===decision.changeId));
+        requireValue(decision.state !== 'written' || change, '日历确认卡缺少原写入记录');
+        const undone = change && (lookup ? lookup.undone.has(change.id) :
+            data.changes.some(c=>c.owner===decision.owner && c.scope==='undo' && c.target===change.id));
+        return {decision,state:undone?'undone':decision.state,change,duplicate};
+    }
+    function decisionStates(data,owner) {
+        const decisions = data.decisions?.filter(d=>d.owner===owner) || [];
+        if (!decisions.length) return [];
+        const lookup = {byId:new Map(),undone:new Set()};
+        for (const c of data.changes) if (c.owner===owner) {
+            lookup.byId.set(c.id,c);
+            if (c.scope==='undo') lookup.undone.add(c.target);
+        }
+        return decisions.map(d=>decisionResult(data,d,false,lookup));
+    }
+    function decisionState(data,owner,id) {
+        const decision = data.decisions?.find(d=>d.owner===owner && d.id===id);
+        return decision ? decisionResult(data,decision,false) : null;
+    }
+    function offer(db,owner,input,guard) {
+        requireValue(mainOwner(owner), '只能在主线生成约定候选');
+        const cmd = checkOffer(input);
+        const {source,proposal,agreement,evidence} = input;
+        const keys = [...new Set([source,proposal,agreement])];
+        return transact(db,owner,data=>{
+            requireValue(!wasSkipped(data,owner,keys), '这段约定已略过，不能重复新增');
+            const matches = (data.decisions || []).filter(d=>d.owner===owner && keys.some(k=>d.keys.includes(k)));
+            requireValue(matches.length<=1, '所选来源关联了不同约定，请分别核对原确认卡');
+            let d = matches[0];
+            const old = data.changes.find(c=>c.owner===owner && c.scope==='create' && c.by==='character' &&
+                keys.includes(c.source) && c.id!==d?.changeId);
+            if (old) {
+                const undone = data.changes.some(c=>c.scope==='undo' && c.target===old.id);
+                throw new Error(undone ? '这段约定已撤销，不能重新新增' : '这段约定已有写入回执，请查看原安排');
+            }
+            if (!d) {
+                d = {id:crypto.randomUUID(),rev:1,owner,source,proposal,agreement,keys,cmd,evidence,state:'pending'};
+                (data.decisions ||= []).push(d);
+                return decisionResult(data,d,false);
+            }
+            // Regenerating the same turn never replaces the reviewed card. A later detail turn may
+            // revise a pending card, while each earlier originating turn remains reserved.
+            const newTurn = !d.keys.includes(source);
+            if (d.state === 'pending' && newTurn) {
+                const prev = d.cmd.value, next = cmd.value;
+                requireValue((!prev.date || next.date) && (!prev.time || next.time) && (!prev.note || next.note),
+                    '原候选已有日期、时间或备注，请带上仍有效的原消息依据再更新');
+                Object.assign(d,{source,proposal,agreement,cmd,evidence,rev:d.rev+1});
+            }
+            const additional = !newTurn ? [] : (d.state==='pending'?keys:[source]).filter(k=>!d.keys.includes(k));
+            d.keys.push(...additional);
+            // Terminal decisions also remember a later trigger that referred back to this proposal.
+            // That turn cannot generate a second candidate by changing its title or source anchors.
+            return {...decisionResult(data,d,!newTurn || d.state!=='pending'),updated:additional.length>0};
+        },true,guard);
+    }
+    function decide(db,owner,id,rev,action,guard = () => true) {
+        requireValue(['confirm','skip'].includes(action), '无效的确认卡操作');
+        return transact(db,owner,data=>{
+            const d = data.decisions?.find(row=>row.owner===owner && row.id===id);
+            requireValue(d && mainOwner(owner), '未找到这张主线确认卡');
+            requireValue(guard(d), '原约定或会话已变化，请重新核对来源');
+            if (d.state !== 'pending') return decisionResult(data,d,true);
+            requireValue(d.rev===rev, '候选已有后续修改，请核对最新确认卡');
+            if (action==='confirm') {
+                const written = appendChange(data,owner,checkOffer(d),{
+                    by:'character',confirmedBy:'user',source:d.source,request:requestFor(d.id)
+                });
+                d.state='written';
+                d.changeId=written.change.id;
+            } else d.state='skipped';
+            d.rev++;
+            return decisionResult(data,d,false);
+        },true);
+    }
+    function skipLegacy(db,owner,source,guard) {
+        requireValue(mainOwner(owner) && messageId(source), '无法核对旧确认卡的主线来源');
+        return transact(db,owner,data=>{
+            requireValue(!data.changes.some(c=>c.owner===owner && c.by==='character' && c.scope==='create' &&
+                c.source===source), '这条原消息已有写入记录，请核对原回执');
+            if (wasSkipped(data,owner,[source])) return {duplicate:true};
+            const decision=data.decisions?.find(d=>d.owner===owner && d.keys.includes(source));
+            if (decision?.state==='pending') {
+                decision.state='skipped';
+                decision.rev++;
+            }
+            (data.legacySkips ||= []).push({owner,source});
+            return {duplicate:false};
+        },true,guard);
     }
     function transact(db, owner, action, mutate, guard = () => true) {
         return new Promise((resolve,reject) => {
@@ -210,7 +373,7 @@
                     requireValue(guard(), '页面或会话已变化，请重新打开日历');
                     if (mutate) requireValue(!globalThis.RPHubStorage?.writesArePaused?.() && !globalThis.localStorage?.getItem('rp_hub_full_backup_pending_v1'), '恢复期间无法修改日历');
                     result = action(data);
-                    if (mutate && !result.duplicate) store.put(data,key);
+                    if (mutate && (!result.duplicate || result.updated)) store.put(data,key);
                 } catch (err) { failure = err; tx.abort(); }
             };
             tx.oncomplete = () => resolve(result);
@@ -219,5 +382,6 @@
     }
     const read = db => transact(db,null,data => data,false);
     const write = (db,owner,cmd,meta={},guard) => transact(db,owner,data => append(data,owner,cmd,meta),true,guard);
-    return {key, statusLabel:s=>s==='待确认'?'未确认':s==='已约定'?'已确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write};
+    return {key, statusLabel:s=>s==='待确认'?'未确认':s==='已约定'?'已确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write,
+        offer,decide,decisionState,decisionStates,skipLegacy};
 });
