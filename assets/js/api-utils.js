@@ -135,12 +135,13 @@
     const requestChatCompletionOnce = async (options, attempt) => {
         const startedAt = Date.now();
         const diagnostic = options.toolReplyDiagnostic;
-        const logResponse = !diagnostic && (options.logResponse || options.replyInTool);
+        const logResponse = !options.mailbox && !diagnostic && (options.logResponse || options.replyInTool);
         let httpStatus = null;
         let rawResponse = '';
         let streamResponse = null;
         const result = { content: '', reasoning: '', toolCalls: [], assistantMessage: null, usage: null, finishReason: null, isStream: false };
         let receivedPayload = false;
+        let incompleteNote = false;
         let pendingContent = '';
         let pendingReasoning = '';
         const calls = new Map();
@@ -197,6 +198,9 @@
             return text;
         };
         const finish = () => {
+            if (options.mailbox && (refusal.trim() || incompleteNote)) {
+                throw new Error('Incomplete mailbox response');
+            }
             const nativeCalls = toolSnapshot();
             const replyCalls = nativeCalls.filter(call => call.function.name === replyTool.function.name);
             result.toolCalls = nativeCalls.filter(call => !options.replyInTool || call.function.name !== replyTool.function.name);
@@ -223,7 +227,7 @@
                 let payload;
                 try { payload = JSON.parse(replyArguments); }
                 catch (_) {
-                    if (replyPosition === null || (replyClosed && replyArguments.slice(replyPosition).trim())) throw invalidReply();
+                    if (options.mailbox || replyPosition === null || (replyClosed && replyArguments.slice(replyPosition).trim())) throw invalidReply();
                     // 容忍末尾缺失的 JSON 闭合符号，保留已经解码的正文。
                 }
                 if (payload !== undefined) {
@@ -265,9 +269,21 @@
             receivedPayload = true;
             result.usage = getApiUsagePayload(data) || result.usage;
             const choice = data.choices?.[0] || {};
-            const message = choice.delta || choice.message || {};
+            const snapshot = options.mailbox && choice.message;
+            const message = snapshot ? { ...choice.delta, ...snapshot } : choice.delta || choice.message || {};
             let content = readTextContent(message.content ?? choice.text);
             const reasoning = extractNativeReasoning(message) || extractNativeReasoning(choice);
+            // The mailbox renders only the final validated body. A full message supersedes deltas.
+            if (snapshot) {
+                if (snapshot.content != null) {
+                    plainContent = '';
+                    if (!options.replyInTool) result.content = '';
+                }
+                if (snapshot.tool_calls?.length) {
+                    calls.clear(); replyPosition = null; replyClosed = false;
+                    if (options.replyInTool) result.content = '';
+                }
+            }
             plainContent += content;
             refusal += readTextContent(message.refusal);
             // 保留转接接口返回的签名和推理字段，原样用于本轮工具结果回传，不混进聊天正文。
@@ -298,6 +314,9 @@
             if (options.replyInTool) content = readReplyDelta();
             result.content += content;
             result.reasoning += reasoning;
+            if (options.mailbox && choice.finish_reason && !['stop', 'tool_calls', 'function_call'].includes(choice.finish_reason)) {
+                incompleteNote = true;
+            }
             result.finishReason = choice.finish_reason ?? result.finishReason;
             pendingContent += content;
             pendingReasoning += reasoning;
@@ -308,7 +327,7 @@
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
             const mapped = options.mapRequestMessages?.(options.messages, attempt, tools);
             const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
-            return await withApiResponse({ ...options, onHttpStatus: status => { httpStatus = status; }, onErrorResponse: text => {
+            return await withApiResponse({ ...options, onHttpStatus: status => { httpStatus = status; options.mailbox?.http(status); }, onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
             }, body: {
                 model: options.model, messages, temperature: options.temperature,
@@ -391,6 +410,7 @@
                     } else feed(rawText);
                     // 兼容缺失最后换行的完整 JSON；损坏 JSON 必须报错，不能伪装成功。
                     if (!done) { readLine(buffer.replace(/\r$/, '')); dispatch(); }
+                    if (options.mailbox && !done && !result.finishReason) throw new Error('Incomplete mailbox stream');
                     if (!receivedPayload) throw new Error('API 未返回有效的模型响应');
                     return finish();
                 } finally {
