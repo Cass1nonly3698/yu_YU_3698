@@ -5129,6 +5129,7 @@ const app = createApp({
             let continuationContentStarted = false;
             let continuationReasoningStarted = false;
             let generationFailed = false;
+            let mailboxBody;
             let wasCancelled = false;
             let toolResponse = null;
             const requestToolUis = new Map();
@@ -5634,14 +5635,14 @@ const app = createApp({
                         }
                     }
                 }
-                if (mailbox && responseResult.toolCalls.length) throw Object.assign(new Error('这次没有收到可以阅读的留言。稍后再来看看吧。'), { mailboxContent: true });
+                if (mailbox && responseResult.toolCalls.length) throw RPHubMailbox.contentError('tool');
                 if (responseResult.toolCalls.length) {
                     assistantMessage = ensureAssistantMessage();
                     syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
                     toolResponse = responseResult;
                     activeToolHandoffPending.value = true;
                 }
-                if (mailbox) RPHubMailbox.cleanContent(parseCot(assistantMessage?.content || '').main);
+                if (mailbox) mailboxBody = RPHubMailbox.visibleBody(responseResult.content);
                 const duration = Date.now() - generationStartTime;
 
                 if (assistantMessage) {
@@ -5665,7 +5666,7 @@ const app = createApp({
                 const errorMessage = cancelled ? '生成已中止' : (error.message || '生成失败');
                 if (mailbox) {
                     RPHubMailbox.trace(cancelled ? 'cancelled' : error.mailboxContent ? 'content_rejected' : 'channel_error', proactive.messageId);
-                    if (!cancelled) showToast(error.mailboxContent ? error.message : '这次没能完整收到小纸条。稍后再来看看吧。', 'warning');
+                    if (!cancelled) recordMailboxIssue(generationCharacterId, proactive.messageId, error.mailboxReason || 'channel');
                 } else if (proactive && !cancelled) showToast(`主动消息失败，本次回访不再重试：${errorMessage}`, 'warning');
                 const targetMessage = assistantMessage || continuingAssistantMessage;
                 if(error.contextLimitExceeded && pendingReceipt && sameScope()) {
@@ -5690,7 +5691,7 @@ const app = createApp({
                     chatHistory.value.push({ role: 'system', name: currentCharacter.value.name, content: errorMessage, skipReveal: true, shouldAnimate: true });
                 }
             } finally {
-                if (assistantMessage?.content) {
+                if (!mailbox && assistantMessage?.content) {
                     const styleFilterHits = [];
                     assistantMessage.content = filterBlockedStyleText(assistantMessage.content, {
                         log: !mailbox,
@@ -5722,13 +5723,14 @@ const app = createApp({
                             await RPHubMailbox.append(getMainDb(), {
                                 id: proactive.messageId, characterId: generationCharacterId,
                                 characterName: currentCharacter.value?.name || '',
-                                content: parseCot(assistantMessage?.content || '').main,
+                                content: mailboxBody,
                                 createdAt: Date.now(), sourceMainScopeId: generationScope,
                                 sourceMainMessageId: generationHistory.at(-1)?.id || null,
                                 developmentTest: proactive.developmentTest === true
                             }, requestSignal);
                         } catch (error) {
                             RPHubMailbox.trace(error.mailboxContent ? 'content_rejected' : 'save_unconfirmed', proactive.messageId);
+                            recordMailboxIssue(generationCharacterId, proactive.messageId, error.mailboxReason || 'storage');
                             throw error;
                         }
                         RPHubMailbox.trace('saved', proactive.messageId);
@@ -5803,6 +5805,19 @@ const app = createApp({
         const mailboxMessages = ref([]);
         const mailboxLoading = ref(false);
         const mailboxLoadError = ref('');
+        const mailboxIssue = ref(null);
+        const recordMailboxIssue = (owner, id, reason) => {
+            const issue = RPHubMailbox.rememberIssue(owner, id, reason);
+            if (currentCharacter.value?.uuid === owner) {
+                mailboxIssue.value = issue;
+                showToast(RPHubMailbox.issueMessages[reason], 'warning');
+            }
+        };
+        const dismissMailboxIssue = () => {
+            if (!mailboxIssue.value) return;
+            RPHubMailbox.clearIssue(currentCharacter.value?.uuid, mailboxIssue.value.id);
+            mailboxIssue.value = null;
+        };
         const mailboxDevelopmentEnabled = ref(false); // intentionally not persisted; reset on every reload
         let mailboxLoadEpoch = 0;
         const refreshMailbox = async (savedId = null) => {
@@ -5810,6 +5825,7 @@ const app = createApp({
             const id = currentCharacter.value?.uuid;
             mailboxLoadError.value = '';
             if (!id) return;
+            mailboxIssue.value = RPHubMailbox.readIssue(id) || mailboxIssue.value;
             mailboxLoading.value = true;
             try {
                 const read = async () => {
@@ -5826,6 +5842,7 @@ const app = createApp({
                 }
                 if (epoch !== mailboxLoadEpoch || currentCharacter.value?.uuid !== id) return false;
                 mailboxMessages.value = messages;
+                if (mailboxIssue.value && messages.some(m => m.id === mailboxIssue.value.id)) dismissMailboxIssue();
                 mailboxLoadError.value = '';
                 return true;
             } catch (_) {
@@ -5842,6 +5859,7 @@ const app = createApp({
         watch(() => currentCharacter.value?.uuid, () => {
             showMailbox.value = false;
             mailboxMessages.value = [];
+            mailboxIssue.value = null;
             mailboxLoadError.value = '';
             ++mailboxLoadEpoch;
         });
@@ -5949,7 +5967,9 @@ const app = createApp({
                     mailbox: true, messageId, markDispatched, developmentTest, lastInteraction: offer.lastInteraction,
                     instruction: RPHubMailbox.prompt(offer.lastInteraction, now) } });
             } catch (error) {
-                showToast(dispatched ? '这次没能确认小纸条是否收好，可以先打开留言箱看看。' : '这次没能发出请求，稍后回到聊天再看看吧。', 'warning');
+                if (isCurrent() && mailboxIssue.value?.id !== messageId) {
+                    showToast(dispatched ? '这次没能确认小纸条是否收好，可以先打开留言箱看看。' : '这次没能发出请求，稍后回到聊天再看看吧。', 'warning');
+                }
             } finally {
                 try {
                     if (!dispatched) {
@@ -10297,7 +10317,7 @@ const app = createApp({
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
             residenceIcon: window.RPHubResidence.icon,
             proactiveSettings, proactiveOfferVisible, confirmProactiveMessage,
-            showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, openMailbox, activeStoryBranchId,
+            showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, mailboxIssue, mailboxIssueMessages: RPHubMailbox.issueMessages, dismissMailboxIssue, openMailbox, activeStoryBranchId,
             mailboxDevelopmentEnabled, requestMailboxDevelopmentTest, saveChatPreferencesNow,
             formatMailboxTime: RPHubMailbox.beijingTime,
             exportMailbox: () => downloadJsonFile({ version: 2, characterId: currentCharacter.value?.uuid,

@@ -7,6 +7,9 @@ const stream = (...frames) => ({
     body:frames.map(f => 'data: ' + (typeof f === 'string' ? f : JSON.stringify(f)) + '\n\n').join('')
 });
 const normal = stream(frame({content:text}, 'stop'), '[DONE]');
+const letter = '海'.repeat(1010) + '\n一抹晚霞。你醒来时再拆。\n**晚安** <抱抱> 💌';
+const longLetter = letter.padEnd(1056, '。');
+const literal = '<img src=x onerror="window.__mailboxExecuted=true">\n*第一行\n第二行*\n```\n晚安\n```\n<';
 const full = value => ({choices:[{message:{content:value}, finish_reason:'stop'}]});
 const replyTool = args => ({tool_calls:[{index:0,id:'example',type:'function',
     function:{name:'output_reply',arguments:args}}]});
@@ -37,6 +40,10 @@ async function main() {
         await page.waitForFunction(() => document.querySelector('#app').__vue_app__._container._vnode.component.proxy.proactiveOfferVisible);
         const cases = [
             ['normal', normal, text],
+            ['full long original', stream(frame({content:longLetter}, 'stop'), '[DONE]'), longLetter],
+            ['literal markup', {json:full(literal)}, literal],
+            ['hide analysis', {json:full('<think>合成思考</think>' + longLetter)}, longLetter],
+            ['unfinished thinking', {json:full('只显示了一半<think>合成思考')}],
             ['full snapshot', stream(frame({content:text.slice(0,3)}), full(text), '[DONE]'), text],
             ['full snapshot with empty delta',stream(frame({content:'窗边'}),{choices:[{delta:{},message:{content:text},finish_reason:'stop'}]}),text],
             ['equal deltas', stream(frame({content:'慢'}),frame({content:'慢来'},'stop')), '慢慢来'],
@@ -62,6 +69,7 @@ async function main() {
                 const M = RPHubMailbox, db = app.calendarDatabase(), owner = app.currentCharacter.uuid;
                 const rows = () => M.read(db,owner);
                 const before = (await rows()).length;
+                const chatBefore = JSON.stringify(app.chatHistory);
                 app.settings.preventTruncation = name.includes('tool') && name !== 'wrong tool';
                 app.showMailbox = false;
                 let reads = 0;
@@ -79,14 +87,21 @@ async function main() {
                 finally { window.RPHubMailbox = M; }
                 const list = await rows(), state = await RPHubProactive.read(db);
                 return {added:list.length-before,last:list.at(-1)?.content,reads,error:app.mailboxLoadError,
+                    canonical:list.at(-1)?.canonical,chatUnchanged:chatBefore === JSON.stringify(app.chatHistory),
                     day:state.daily[RPHubProactive.dayKey(Date.now())],busy:app.isConversationBusy,
                     notice:app.toasts.at(-1)?.message,trace:sessionStorage.getItem('shore_mailbox_diagnostics_v1')};
             },name);
             assert.equal(calls-sent,1,name + " " + result.notice);
             assert.equal(result.added,expected ? 1 : 0,name);
             if (expected) assert.equal(result.last,expected,name);
+            if (expected && name !== 'persistent read error') {
+                assert.equal(await page.locator('[aria-labelledby="mailbox-title"] ol li p').first().textContent(),expected,name);
+                assert.equal(await page.locator('[aria-labelledby="mailbox-title"] ol li p img').count(),0);
+            }
             assert.equal(result.day,1,name);
             assert.equal(result.busy,false,name);
+            assert.equal(result.chatUnchanged,true,name);
+            if (expected) assert.equal(result.canonical,false,name);
             assert.doesNotMatch(result.notice || '',/private-error-sentinel|429|API Error/i);
             assert.doesNotMatch(result.trace,/窗边|private-error-sentinel|https:|apiKey/i);
             if (name.includes('read') && name !== 'clear old read error') assert.equal(result.reads,2);
@@ -97,6 +112,15 @@ async function main() {
             } else if (expected) assert.equal(result.error,'');
             console.log('PASS', name);
         }
+        await page.reload();
+        await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy?.startupChatReady);
+        const beforeReopen = calls;
+        await appEval(page, app => app.openMailbox());
+        const inbox = page.getByRole('dialog', {name:/老公的留言箱/});
+        await inbox.getByText('这次收到的是操作请求，没有收到一封信。').waitFor();
+        await inbox.getByRole('button',{name:'知道了'}).click();
+        assert.equal(await inbox.getByRole('status').count(),0);
+        assert.equal(calls,beforeReopen);
         reply = normal;
         // Start a fresh eligible visit each time, retaining the synthetic IndexedDB.
         const guards = ['busy','stale','unsent','double'];

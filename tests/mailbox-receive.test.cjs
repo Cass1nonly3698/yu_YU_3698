@@ -9,16 +9,14 @@ for (const name of ['proactive-messages', 'mailbox']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../assets/js/' + name + '.js'), 'utf8'), { window });
 }
 const { RPHubMailbox: M, RPHubProactive: P } = window;
-test('emphasis, questions and conditional plans survive without allowing completed scene actions', () => {
-    for (const [input, expected] of [
-        ['留了**一杯茶**给你。', '留了一杯茶给你。'], ['想要 _抱抱_ 吗？', '想要 抱抱 吗？'],
-        ['还不知道你已经起床了没有。'], ['等明天你醒来，我给你看幅画。'],
-        ['也许你回到了家。'], ['你起床了吗？'], ['还想问问你醒来了没有。']
-    ]) assert.equal(M.cleanContent(input), expected || input);
-    for (const input of ['第二天，你醒来，我拉着你起床。', '我们已经回到了画室。',
-        '你已经走出家门。今天开心吗？', '*你已经起身走向门口*', '<p>合成留言</p>', '海'.repeat(601)]) {
-        assert.throws(() => M.cleanContent(input));
-    }
+test('preserves the complete plain-text letter, including formatting and natural language', () => {
+    for (const text of [
+        '信'.repeat(1056), '💌'.repeat(601), '給你 <抱抱>。', '一抹晚霞留给你。',
+        '你醒来时再拆这张纸条。', '第二天的早餐我来想办法。',
+        '**想你**，_想你_。', '*第一行\n第二行*', '  开头\n\n结尾  ',
+        '```\n这也是我想留给你的话。\n```', '<b>晚安</b>'
+    ]) assert.equal(M.cleanContent(text), text);
+    for (const value of ['', ' \n ', undefined, {}]) assert.throws(() => M.cleanContent(value), /正文|空白/);
 });
 test('same-day contention, midnight refund, duplicate and stale receipts', async () => {
     const db = await new Promise(resolve => {

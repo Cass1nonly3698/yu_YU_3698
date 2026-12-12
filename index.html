@@ -3049,6 +3049,11 @@
                     <button type="button" @click="showMailbox = false" class="p-2 text-gray-500" aria-label="关闭留言箱">关闭</button>
                 </div>
                 <p class="text-xs text-gray-500 mb-4">{{ currentCharacter?.name }}的日常通讯。时间为现实北京时间；愿望和计划不代表已发生的剧情。留言不推进主线，也不进入长期记忆。</p>
+                <div v-if="mailboxIssue" role="status" class="mb-3 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
+                    <span class="text-xs text-gray-500">{{ formatMailboxTime(mailboxIssue.at) }} · 收取记录</span>
+                    <p>{{ mailboxIssueMessages[mailboxIssue.reason] }}</p>
+                    <button type="button" class="mt-1 text-primary-600" @click="dismissMailboxIssue">知道了</button>
+                </div>
                 <p v-if="mailboxLoading" class="text-sm text-gray-500">正在打开留言箱…</p>
                 <p v-else-if="mailboxLoadError" class="text-sm text-red-500">{{ mailboxLoadError }} <button type="button" @click="openMailbox">重新读取</button></p>
                 <p v-else-if="!mailboxMessages.length" class="text-sm text-gray-500 py-6 text-center">这里还没有留言，等下一次小小的想念。</p>

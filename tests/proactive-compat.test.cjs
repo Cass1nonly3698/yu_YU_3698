@@ -330,8 +330,8 @@ async function run() {
         assert.match(t.requests[0].messages.at(-1).content, /不可写成已经到达或完成旅程/);
         assert.equal((await M.read(db, 'char')).length, 2);
     });
-    await test('v2 narrative time jump and completed journey are rejected without saving or retry', async () => {
-        for (const text of ['第二天，你醒来，我拉着你起床。', '我们已经回到了画室，画作完成了。']) {
+    await test('v2 unfinished inline reasoning is rejected without saving or retry', async () => {
+        for (const text of ['<think>合成分析', '只写出了一半<thinking>合成分析']) {
             const t = generationHarness(); let calls = 0;
             t.r.requestTrackedChatCompletion = async () => { calls++; return { content: text, reasoning: '', toolCalls: [], isStream: false }; };
             const before = JSON.stringify(t.h);
