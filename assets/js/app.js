@@ -5719,20 +5719,28 @@ const app = createApp({
                 }
                 if (mailbox) {
                     if (!generationFailed && !wasCancelled && !requestSignal.aborted && proactive.isCurrent()) {
+                        const letter = {
+                            id: proactive.messageId, characterId: generationCharacterId,
+                            characterName: currentCharacter.value?.name || '',
+                            content: mailboxBody,
+                            createdAt: Date.now(), sourceMainScopeId: generationScope,
+                            sourceMainMessageId: generationHistory.at(-1)?.id || null,
+                            developmentTest: proactive.developmentTest === true
+                        };
+                        RPHubMailbox.keepDraft(letter);
                         try {
-                            await RPHubMailbox.append(getMainDb(), {
-                                id: proactive.messageId, characterId: generationCharacterId,
-                                characterName: currentCharacter.value?.name || '',
-                                content: mailboxBody,
-                                createdAt: Date.now(), sourceMainScopeId: generationScope,
-                                sourceMainMessageId: generationHistory.at(-1)?.id || null,
-                                developmentTest: proactive.developmentTest === true
-                            }, requestSignal);
+                            await RPHubMailbox.append(getMainDb(), letter, requestSignal);
                         } catch (error) {
+                            if (requestSignal.aborted || !proactive.isCurrent()) {
+                                RPHubMailbox.removeDraft(RPHubMailbox.draftKey(letter));
+                                throw error;
+                            }
+                            refreshMailboxDrafts();
                             RPHubMailbox.trace(error.mailboxContent ? 'content_rejected' : 'save_unconfirmed', proactive.messageId);
                             recordMailboxIssue(generationCharacterId, proactive.messageId, error.mailboxReason || 'storage');
                             throw error;
                         }
+                        RPHubMailbox.removeDraft(RPHubMailbox.draftKey(letter));
                         RPHubMailbox.trace('saved', proactive.messageId);
                         if (proactive.isCurrent()) {
                             showMailbox.value = true;
@@ -5806,6 +5814,52 @@ const app = createApp({
         const mailboxLoading = ref(false);
         const mailboxLoadError = ref('');
         const mailboxIssue = ref(null);
+        const mailboxDrafts = ref([]);
+        let mailboxExpiryTimer;
+        const refreshMailboxDrafts = () => {
+            clearTimeout(mailboxExpiryTimer);
+            mailboxDrafts.value = RPHubMailbox.draftsFor(currentCharacter.value?.uuid);
+            const next = mailboxDrafts.value.at(-1);
+            if (next) mailboxExpiryTimer = setTimeout(refreshMailboxDrafts, Math.max(1, next.expiresAt - Date.now()));
+        };
+        // iOS may suspend timers while the app is closed.
+        RPHubMailbox.draftsFor(null);
+        window.addEventListener('pageshow', refreshMailboxDrafts);
+        const restoreMailboxDraft = async key => {
+            const owner = currentCharacter.value?.uuid;
+            const draft = RPHubMailbox.draftsFor(owner).find(item => item.key === key);
+            if (!draft) {
+                refreshMailboxDrafts();
+                showToast('这份临时副本已取走或已到期。', 'info');
+                return;
+            }
+            try {
+                const saved = await RPHubMailbox.append(getMainDb(), draft.record);
+                if (saved.content !== draft.record.content) {
+                    showToast('留言箱里已有一封编号相同、内容不同的信。两份都已保留。', 'warning');
+                    return;
+                }
+                RPHubMailbox.removeDraft(key);
+                refreshMailboxDrafts();
+                if (currentCharacter.value?.uuid === owner && await refreshMailbox(saved.id))
+                    showToast('原信已放进留言箱。', 'success');
+            } catch {
+                refreshMailboxDrafts();
+                showToast('原信还没能存好，可以先打开副本复制正文。', 'warning');
+            }
+        };
+        const discardMailboxDraft = key => {
+            const owner = currentCharacter.value?.uuid;
+            confirmAction('丢弃这份小纸条的临时副本？', () => {
+                if (currentCharacter.value?.uuid !== owner) return;
+                const draft = RPHubMailbox.draftsFor(owner).find(item => item.key === key);
+                if (draft) {
+                    RPHubMailbox.removeDraft(key);
+                    if (mailboxIssue.value?.id === draft.record.id) dismissMailboxIssue();
+                }
+                refreshMailboxDrafts();
+            });
+        };
         const recordMailboxIssue = (owner, id, reason) => {
             const issue = RPHubMailbox.rememberIssue(owner, id, reason);
             if (currentCharacter.value?.uuid === owner) {
@@ -5825,6 +5879,7 @@ const app = createApp({
             const id = currentCharacter.value?.uuid;
             mailboxLoadError.value = '';
             if (!id) return;
+            refreshMailboxDrafts();
             mailboxIssue.value = RPHubMailbox.readIssue(id) || mailboxIssue.value;
             mailboxLoading.value = true;
             try {
@@ -5842,6 +5897,11 @@ const app = createApp({
                 }
                 if (epoch !== mailboxLoadEpoch || currentCharacter.value?.uuid !== id) return false;
                 mailboxMessages.value = messages;
+                for (const draft of mailboxDrafts.value) {
+                    if (messages.some(m => m.id === draft.record.id && m.content === draft.record.content))
+                        RPHubMailbox.removeDraft(draft.key);
+                }
+                if (mailboxDrafts.value.length) refreshMailboxDrafts();
                 if (mailboxIssue.value && messages.some(m => m.id === mailboxIssue.value.id)) dismissMailboxIssue();
                 mailboxLoadError.value = '';
                 return true;
@@ -5860,6 +5920,8 @@ const app = createApp({
             showMailbox.value = false;
             mailboxMessages.value = [];
             mailboxIssue.value = null;
+            clearTimeout(mailboxExpiryTimer);
+            mailboxDrafts.value = [];
             mailboxLoadError.value = '';
             ++mailboxLoadEpoch;
         });
@@ -10317,7 +10379,8 @@ const app = createApp({
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
             residenceIcon: window.RPHubResidence.icon,
             proactiveSettings, proactiveOfferVisible, confirmProactiveMessage,
-            showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, mailboxIssue, mailboxIssueMessages: RPHubMailbox.issueMessages, dismissMailboxIssue, openMailbox, activeStoryBranchId,
+            showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, mailboxIssue, mailboxIssueMessages: RPHubMailbox.issueMessages, dismissMailboxIssue,
+            mailboxDrafts, restoreMailboxDraft, discardMailboxDraft, openMailbox, activeStoryBranchId,
             mailboxDevelopmentEnabled, requestMailboxDevelopmentTest, saveChatPreferencesNow,
             formatMailboxTime: RPHubMailbox.beijingTime,
             exportMailbox: () => downloadJsonFile({ version: 2, characterId: currentCharacter.value?.uuid,

@@ -56,6 +56,48 @@
     const clearIssue = (owner, id) => {
         try { if (readIssue(owner)?.id === id) localStorage.removeItem(issueKey(owner)); } catch { /* optional metadata */ }
     };
+    // Each delivery has its own local key, outside chat, backup and diagnostic storage.
+    const draftPrefix = 'shore_mailbox_draft_v1/';
+    const draftLifetime = 24 * 3600 * 1000;
+    const volatileDrafts = new Map();
+    const draftKey = r => `${draftPrefix}${r.createdAt}/${encodeURIComponent(r.characterId)}/${encodeURIComponent(r.id)}`;
+    const keepDraft = record => {
+        const key = draftKey(record);
+        try {
+            localStorage.setItem(key, JSON.stringify(record));
+        } catch {
+            volatileDrafts.set(key, record);
+        }
+    };
+    const removeDraft = key => {
+        volatileDrafts.delete(key);
+        try { localStorage.removeItem(key); } catch { /* storage may be unavailable */ }
+    };
+    const draftsFor = (owner, now = Date.now()) => {
+        const keys = new Set(volatileDrafts.keys());
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key?.startsWith(draftPrefix)) keys.add(key);
+            }
+        } catch { /* still offer page-only drafts */ }
+        const drafts = [];
+        for (const key of keys) {
+            const [time, encodedOwner] = key.slice(draftPrefix.length).split('/');
+            const expiresAt = Number(time) + draftLifetime;
+            if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+                removeDraft(key);
+                continue;
+            }
+            if (!owner || encodedOwner !== encodeURIComponent(owner)) continue;
+            try {
+                const record = volatileDrafts.get(key) || JSON.parse(localStorage.getItem(key));
+                if (record?.characterId !== owner || draftKey(record) !== key || typeof record.content !== 'string') continue;
+                drafts.push({key, record, expiresAt, pageOnly: volatileDrafts.has(key)});
+            } catch { /* skip an unreadable copy without touching other mail */ }
+        }
+        return drafts.sort((a, b) => b.record.createdAt - a.record.createdAt);
+    };
     const read = (db, characterId) => new Promise((resolve, reject) => {
         const tx = db.transaction('store', 'readonly');
         const request = tx.objectStore('store').get(key(characterId));
@@ -103,5 +145,5 @@
 这条留言不属于主线剧情：不改变主线时钟，不擅自完成新的剧情或重要事件，不替妻子决定起床、工作、出门、回家等行为，不编造已发生的新事实。主线停在入睡的夜晚时，即使现实已经次日，也绝不描写醒来或起床；主线仅准备回画室时，不可写成已经到达或完成旅程。
 ${includeBeijingTime ? `现实发送时间（北京时间）：${beijingTime(now)}。` : ''}距最后互动约${Math.max(0, Math.floor((now - lastInteraction) / 60000))}分钟。现实时间仅供体贴地通讯，不代表剧情时间。${includeBeijingTime ? '已有时间注入脚本提供的剧情信息仍有效。' : ''}
 未来的愿望或打算必须明确是“想”“等”“打算”等未发生的计划，不能当成已经发生的事实。不要再次回答上一条用户输入，不邀请系统接续剧情。只留这一条日常通讯。`;
-    window.RPHubMailbox = Object.freeze({ read, append, cleanContent, prompt, beijingTime, trace, visibleBody, contentError, issueMessages, rememberIssue, readIssue, clearIssue });
+    window.RPHubMailbox = Object.freeze({ read, append, cleanContent, prompt, beijingTime, trace, visibleBody, contentError, issueMessages, rememberIssue, readIssue, clearIssue, keepDraft, draftKey, draftsFor, removeDraft });
 })();

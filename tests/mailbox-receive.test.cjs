@@ -45,3 +45,28 @@ test('same-day contention, midnight refund, duplicate and stale receipts', async
     assert.equal(state.characters.a.lastAttempt, next);
     db.close();
 });
+
+test('temporary original is local to the owner, supports concurrent receipts, discard and 24h expiry', () => {
+    const values = new Map();
+    const storage = {
+        key: i => [...values.keys()][i], get length() { return values.size; },
+        getItem: k => values.get(k) ?? null, setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k)
+    };
+    const fresh = () => {
+        const page = {window:{}, localStorage:storage};
+        vm.runInNewContext(fs.readFileSync(require.resolve('../assets/js/mailbox.js'), 'utf8'),page);
+        return page.window.RPHubMailbox;
+    };
+    const now = Date.now(), a={characterId:'a',id:'first',createdAt:now,content:'合成私信'}, b={...a,characterId:'b'};
+    const m=fresh(); m.keepDraft(a); m.keepDraft({...a,id:'second'}); m.keepDraft(b);
+    const next=fresh();
+    assert.deepEqual(Array.from(next.draftsFor('a'), d=>d.record.id).sort(),['first','second']);
+    assert.equal(next.draftsFor('b').length,1); assert.equal(next.draftsFor('c').length,0);
+    next.removeDraft(next.draftKey(a)); assert.equal(next.draftsFor('a').length,1);
+    assert.equal(next.draftsFor('b',now+86400000).length,0); assert.equal(values.size,0);
+    storage.setItem=()=>{throw new Error('storage full');};
+    next.keepDraft(a);
+    assert.equal(next.draftsFor('a')[0].pageOnly,true);
+    assert.equal(fresh().draftsFor('a').length,0);
+    next.removeDraft(next.draftKey(a)); assert.equal(next.draftsFor('a').length,0);
+});

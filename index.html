@@ -3054,6 +3054,15 @@
                     <p>{{ mailboxIssueMessages[mailboxIssue.reason] }}</p>
                     <button type="button" class="mt-1 text-primary-600" @click="dismissMailboxIssue">知道了</button>
                 </div>
+                <section v-for="draft in mailboxDrafts" :key="draft.key" aria-label="待收好的原信" class="mb-3 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
+                    <p class="text-xs text-gray-500">{{ formatMailboxTime(draft.record.createdAt) }} · 待收好的原信</p>
+                    <p class="mt-1">{{ draft.pageOnly ? '这份原信只能暂存在当前页面，请先复制留好。' : '原信暂存在这台设备，保留至 ' + formatMailboxTime(draft.expiresAt) + '。' }}</p>
+                    <details class="mt-2"><summary>查看原信</summary><p class="mt-2 whitespace-pre-wrap break-words">{{ draft.record.content }}</p></details>
+                    <div class="mt-2 flex gap-4">
+                        <button type="button" class="text-primary-600" @click="restoreMailboxDraft(draft.key)">补存原信</button>
+                        <button type="button" class="text-gray-500" @click="discardMailboxDraft(draft.key)">丢弃副本</button>
+                    </div>
+                </section>
                 <p v-if="mailboxLoading" class="text-sm text-gray-500">正在打开留言箱…</p>
                 <p v-else-if="mailboxLoadError" class="text-sm text-red-500">{{ mailboxLoadError }} <button type="button" @click="openMailbox">重新读取</button></p>
                 <p v-else-if="!mailboxMessages.length" class="text-sm text-gray-500 py-6 text-center">这里还没有留言，等下一次小小的想念。</p>
