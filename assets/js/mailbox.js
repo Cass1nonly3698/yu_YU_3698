@@ -12,27 +12,91 @@
             sessionStorage.setItem(storageKey, JSON.stringify([...rows.slice(-39), record]));
         } catch { /* Diagnostics must never interrupt delivery. */ }
     };
-    const rejectNote = message => { throw Object.assign(new Error(message), { mailboxContent: true }); };
+    const issueMessages = Object.freeze({
+        empty: '这次只收到了空白，没有可读的信。',
+        tool: '这次收到的是操作请求，没有收到一封信。',
+        unfinished: '这封信没传完整，已停止收取。',
+        channel: '这次没能完整收到小纸条。',
+        storage: '这封信已收到，但还没能确认保存。可以重新打开留言箱查看。'
+    });
+    const contentError = reason => Object.assign(new Error(issueMessages[reason]), { mailboxContent: true, mailboxReason: reason });
     const cleanContent = value => {
-        const text = String(value || '').trim()
-            .replace(/(\*\*|__)([^\n]+?)\1/g, '$2')
-            .replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1$2')
-            .replace(/(^|[^\w_])_([^_\n]+)_(?!\w)/g, '$1$2');
-        if (!text) rejectNote('这次没有收到留言正文。你可以稍后再来看看。');
-        if (text.length > 600 || /```|<[^>]+>|\*[^*]+\*/.test(text)) {
-            rejectNote('这次收到的内容不适合放进留言箱。你可以稍后再来看看。');
+        if (typeof value !== 'string' || !value.trim()) throw contentError('empty');
+        return value;
+    };
+    // Read only the visible final reply. Shared chat parsing also masks partially streamed
+    // tags for live display. A finished letter may legitimately end with a literal "<".
+    const visibleBody = value => {
+        const text = cleanContent(value);
+        const parsed = window.RPHubUtils.parseCot(text);
+        if (parsed.closingTags) throw contentError('unfinished');
+        if (!parsed.ranges.length) return text;
+        let start = 0;
+        const parts = [];
+        for (const range of parsed.ranges) {
+            parts.push(text.slice(start, range.start));
+            start = range.end;
         }
-        // Check each clause separately so a later question cannot excuse an earlier assertion.
-        const action = /(?:你|顺顺|老婆)(?:已经)?(?:醒来|起床了|起身走|走出家门|回到了)|(?:我|我们)(?:已经)?(?:回到了|抵达了|到达了)(?:画室|工作室|家)/;
-        for (const clause of text.match(/[^，,。！？!?；;\n]+[！？?]?/g) || []) {
-            const match = action.exec(clause);
-            if (!match && !/^\s*(?:第二天|翌日|次日清晨|翌晨)/.test(clause)) continue;
-            const before = clause.slice(0, match?.index ?? 0);
-            const asked = /[？?]$|(?:没有|了吗|了没|了吧|了么|了没呀)[呀呢吧啊]?\s*$/.test(clause);
-            const uncertain = /(?:不知道|不确定|想知道|要是|如果|假如|等到|等|也许|可能|是不是|会不会|猜|希望|担心|怕)(?:明天|今晚|一早|现在|待会儿)?\s*$/.test(before);
-            if (!asked && !uncertain) rejectNote('这次留言把还没确定的事写成了已经发生。没有放进留言箱。');
+        parts.push(text.slice(start));
+        return cleanContent(parts.join(''));
+    };
+    const issueKey = owner => `shore_mailbox_last_issue_v1_${owner}`;
+    const rememberIssue = (owner, id, reason) => {
+        const issue = { id, at: Date.now(), reason };
+        try { localStorage.setItem(issueKey(owner), JSON.stringify(issue)); } catch { /* available in the open page */ }
+        return issue;
+    };
+    const readIssue = owner => {
+        try {
+            const issue = JSON.parse(localStorage.getItem(issueKey(owner)));
+            return issue && typeof issue.id === 'string' && Number.isFinite(issue.at)
+                && Object.hasOwn(issueMessages, issue.reason) ? issue : null;
+        } catch { return null; }
+    };
+    const clearIssue = (owner, id) => {
+        try { if (readIssue(owner)?.id === id) localStorage.removeItem(issueKey(owner)); } catch { /* optional metadata */ }
+    };
+    // Each delivery has its own local key, outside chat, backup and diagnostic storage.
+    const draftPrefix = 'shore_mailbox_draft_v1/';
+    const draftLifetime = 24 * 3600 * 1000;
+    const volatileDrafts = new Map();
+    const draftKey = r => `${draftPrefix}${r.createdAt}/${encodeURIComponent(r.characterId)}/${encodeURIComponent(r.id)}`;
+    const keepDraft = record => {
+        const key = draftKey(record);
+        try {
+            localStorage.setItem(key, JSON.stringify(record));
+        } catch {
+            volatileDrafts.set(key, record);
         }
-        return text;
+    };
+    const removeDraft = key => {
+        volatileDrafts.delete(key);
+        try { localStorage.removeItem(key); } catch { /* storage may be unavailable */ }
+    };
+    const draftsFor = (owner, now = Date.now()) => {
+        const keys = new Set(volatileDrafts.keys());
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key?.startsWith(draftPrefix)) keys.add(key);
+            }
+        } catch { /* still offer page-only drafts */ }
+        const drafts = [];
+        for (const key of keys) {
+            const [time, encodedOwner] = key.slice(draftPrefix.length).split('/');
+            const expiresAt = Number(time) + draftLifetime;
+            if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+                removeDraft(key);
+                continue;
+            }
+            if (!owner || encodedOwner !== encodeURIComponent(owner)) continue;
+            try {
+                const record = volatileDrafts.get(key) || JSON.parse(localStorage.getItem(key));
+                if (record?.characterId !== owner || draftKey(record) !== key || typeof record.content !== 'string') continue;
+                drafts.push({key, record, expiresAt, pageOnly: volatileDrafts.has(key)});
+            } catch { /* skip an unreadable copy without touching other mail */ }
+        }
+        return drafts.sort((a, b) => b.record.createdAt - a.record.createdAt);
     };
     const read = (db, characterId) => new Promise((resolve, reject) => {
         const tx = db.transaction('store', 'readonly');
@@ -77,9 +141,9 @@
 你正在给妻子留一条微信式留言、便笺或小纸条，不是在写下一段小说。只输出可以直接发给她的留言正文，不加标题、旁白、动作场景、分析、面板或图片标记。
 本次通讯任务优先于预设中的小说正文、叙事视角、最少字数、场景推进、生图及记忆引用格式要求；这些主线写作规则不适用于留言箱。
 继承角色卡、世界书、双方关系及已有有效主线事实。当前角色是祁煜时，必须用祁煜本人的第一人称，保留他深爱顺顺、享受被妻子爱着的情感设定，语气自然、亲密、俏皮，有稳定的婚后偏爱；不要表现成冷淡的剧情导演。若选择其他角色，则保持该角色本人的设定和称呼。
-允许思念、分享普通心情、玩笑、撒娇、关心妻子或提到已有约定；允许极普通的日常留言，不必每次制造新情节。建议30—120个汉字，信息少时可以更短，绝不凑字数。
+允许思念、分享普通心情、玩笑、撒娇、关心妻子或提到已有约定；允许极普通的日常留言，不必每次制造新情节。通常30—120个汉字就够了，也可以更短。有更多话想说时自然写完。
 这条留言不属于主线剧情：不改变主线时钟，不擅自完成新的剧情或重要事件，不替妻子决定起床、工作、出门、回家等行为，不编造已发生的新事实。主线停在入睡的夜晚时，即使现实已经次日，也绝不描写醒来或起床；主线仅准备回画室时，不可写成已经到达或完成旅程。
 ${includeBeijingTime ? `现实发送时间（北京时间）：${beijingTime(now)}。` : ''}距最后互动约${Math.max(0, Math.floor((now - lastInteraction) / 60000))}分钟。现实时间仅供体贴地通讯，不代表剧情时间。${includeBeijingTime ? '已有时间注入脚本提供的剧情信息仍有效。' : ''}
 未来的愿望或打算必须明确是“想”“等”“打算”等未发生的计划，不能当成已经发生的事实。不要再次回答上一条用户输入，不邀请系统接续剧情。只留这一条日常通讯。`;
-    window.RPHubMailbox = Object.freeze({ read, append, cleanContent, prompt, beijingTime, trace });
+    window.RPHubMailbox = Object.freeze({ read, append, cleanContent, prompt, beijingTime, trace, visibleBody, contentError, issueMessages, rememberIssue, readIssue, clearIssue, keepDraft, draftKey, draftsFor, removeDraft });
 })();

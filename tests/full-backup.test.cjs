@@ -24,6 +24,13 @@ async function seed(env, data = fixture(), name = 'RPHubDB') {
     });
     data.local.forEach(x => env.storage.setItem(x.key, x.value));
 }
+test('a pending mailbox draft stays on the device and out of backup capture', async () => {
+    const env = environment();
+    await seed(env);
+    const before = await env.api.capture();
+    env.storage.setItem('shore_mailbox_draft_v1/123/char-a/test',JSON.stringify({content:'synthetic local draft'}));
+    assert.deepEqual(await env.api.capture(),before);
+});
 async function write(env, key, value) {
     const db = await new Promise(resolve => { const r = env.idb.open('RPHubDB'); r.onsuccess = () => resolve(r.result); });
     await new Promise((resolve, reject) => { const tx = db.transaction('store', 'readwrite'); tx.objectStore('store').put(value, key); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); }); db.close();
