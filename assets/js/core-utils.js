@@ -71,21 +71,31 @@ const parseCot = (text) => {
 // 后一个 image### 不能作为前一个标签的结尾。
 const getImageTagRegex = () => /image###((?:(?!image###|###)[^\r\n])*?)(?:###|(?=\r?\n)|$)/gi;
 
-const compressImage = (source, maxWidth = 300, quality = 0.7) => new Promise((resolve) => {
+const compressImage = (source, maxWidth = 300, quality = 0.7, strict = false) => new Promise((resolve, reject) => {
     const image = new Image();
-    image.src = source;
+    const fail = () => strict ? reject(new Error('照片暂时无法压缩，请换一张再试。')) : resolve(source);
+    image.onerror = fail;
     image.onload = () => {
-        const scale = Math.min(1, maxWidth / image.width);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(image.width * scale);
-        canvas.height = Math.round(image.height * scale);
-        const context = canvas.getContext('2d');
-        context.fillStyle = '#FFFFFF';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
+        try {
+            const widthScale = Math.min(1, maxWidth / image.width);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(image.width * widthScale);
+            canvas.height = Math.round(image.height * widthScale);
+            if (strict && canvas.width * canvas.height > 4000000) {
+                const pixelScale = Math.sqrt(4000000 / (image.width * image.height));
+                canvas.width = Math.max(1, Math.floor(image.width * pixelScale));
+                canvas.height = Math.max(1, Math.floor(image.height * pixelScale));
+            }
+            const context = canvas.getContext('2d');
+            context.fillStyle = '#FFFFFF';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+            fail();
+        }
     };
-    image.onerror = () => resolve(source);
+    image.src = source;
 });
 
 const readUsageNumber = (...values) => {
@@ -248,8 +258,32 @@ const getToastIcon = (message, type = 'info') => {
     return toastIcons[icon] || toastIcons[type] || toastIcons.info;
 };
 
+const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(file);
+});
+const prepareChatImage = async (file, strict = false) => {
+    const source = await readFileAsDataUrl(file);
+    const compressed = await compressImage(source, 1600, 0.86, strict);
+    if (strict && !compressed.startsWith('data:image/jpeg;base64,')) {
+        throw new Error('照片暂时无法压缩，请换一张再试。');
+    }
+    return compressed;
+};
+const chatImageContent = (content, attachments) => {
+    const images = attachments.filter(image => image.dataUrl);
+    if (!images.length) return content;
+    return [
+        ...(content ? [{type:'text', text:content}] : []),
+        ...images.map(image => ({type:'image_url', image_url:{url:image.dataUrl, detail:'high'}}))
+    ];
+};
+
 window.RPHubUtils = {
     compressImage,
+    prepareChatImage, chatImageContent,
     defaultAvatar,
     extractApiErrorMessage,
     formatApiErrorMessage,

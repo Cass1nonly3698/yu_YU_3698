@@ -355,7 +355,7 @@
             : fallbackTurn;
         const normalized = {
             ...memoryData,
-            turn: secondaryCompressed ? turnEnd : fallbackTurn,
+            turn: memory.chantSource ? 0 : secondaryCompressed ? turnEnd : fallbackTurn,
             summary: String(memory.summary || '').trim(),
             sourceUserIds: Array.isArray(memory.sourceUserIds) ? memory.sourceUserIds.filter(Boolean) : [],
             sourceAssistantIds: Array.isArray(memory.sourceAssistantIds) ? memory.sourceAssistantIds.filter(Boolean) : []

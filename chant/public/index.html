@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#fcfbfa"><title>Chant</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="social.css">
+</head>
+<body>
+<main id="shell">
+<header id="bar"><button id="back" class="icon" type="button"></button><h1 id="title">Chant</h1><button id="action" class="icon" type="button"></button></header>
+<dialog id="chatMenu" aria-label="聊天选项"><button data-go="contact">个人资料</button><button id="pull">同步消息</button><button data-go="archive">从岸补存微信</button><button id="closeChatMenu">关闭</button></dialog>
+<div id="notice" role="status" hidden></div>
+<section id="page" tabindex="-1"></section>
+<button id="latest" class="round" aria-label="回到最新消息" hidden></button>
+<div id="composeType" hidden><span></span><button id="typeExit" type="button">回到文字</button></div>
+<form id="composer" hidden><div class="writing"><textarea id="draft" rows="1" maxlength="500" aria-label="消息" placeholder="写消息…"></textarea><button id="emote" type="button" class="icon" aria-label="表情"></button></div><button id="more" type="button" class="icon" aria-label="更多"></button><button id="send" hidden>发送</button></form>
+<div id="tray" hidden></div><nav id="tabs" aria-label="Chant 导航"></nav>
+<dialog id="pinMenu" aria-labelledby="pinTitle"><h2 id="pinTitle"></h2><button id="pinChoice"></button><button id="pinCancel">取消</button></dialog>
+<dialog id="removeMenu" aria-labelledby="removeTitle">
+<h2 id="removeTitle">删除微信消息</h2>
+<p id="removeNote"></p>
+<button id="removeOne">删除这条消息</button>
+<button id="removeRound">删除整轮对话</button>
+<button id="removeCancel">取消</button>
+</dialog>
+<dialog id="mediaDialog" aria-labelledby="mediaTitle"><header><h2 id="mediaTitle"></h2><button id="mediaClose" aria-label="关闭">×</button></header><div id="mediaBody"></div><p id="mediaError" role="alert"></p></dialog>
+</main><script src="icons.js"></script><script src="../../assets/js/chant-history.js"></script><script src="profile.js"></script><script src="time.js"></script><script src="media.js"></script><script src="social-store.js"></script><script src="social-ui.js"></script><script src="group-ui.js"></script><script src="app.js"></script></body></html>
