@@ -5545,7 +5545,8 @@ const app = createApp({
                         measurement=result.measured;
                         return result.messages;
                     },
-                    onDispatch: !worldDiscussion || !recallTurn.enabled ? undefined : () => {
+                    mailbox: mailbox ? { http: status => RPHubMailbox.trace('http', proactive.messageId, status) } : undefined,
+                    onDispatch: mailbox ? proactive.markDispatched : !worldDiscussion || !recallTurn.enabled ? undefined : () => {
                         if(!pendingReceipt)return;
                         if(!allowWorldRecall() || !capacity?.current())throw createAbortReason();
                         if(recallTurn.reference){
@@ -5572,6 +5573,7 @@ const app = createApp({
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
                         if (proactive && !proactive.isCurrent()) throw createAbortReason();
+                        if (mailbox) return; // Display once, after validation and commit.
                         const content = !assistantMessage && !String(rawContent).trim() ? '' : rawContent;
                         if (!content && !reasoning && !toolCalls?.length) return;
 
@@ -5614,7 +5616,7 @@ const app = createApp({
                     const input=window.RPHubChannelCapacity.calibrationInput(responseResult.usage);
                     if(input!==null)capacity.record(measurement,input);
                 }
-                if (!responseResult.isStream) {
+                if (mailbox || !responseResult.isStream) {
                     const { content, reasoning } = responseResult;
                     isThinking.value = !!(reasoning && !content);
                     if (content || reasoning) {
@@ -5632,7 +5634,7 @@ const app = createApp({
                         }
                     }
                 }
-                if (mailbox && responseResult.toolCalls.length) throw new Error('留言不执行剧情工具，本次不保存');
+                if (mailbox && responseResult.toolCalls.length) throw Object.assign(new Error('这次没有收到可以阅读的留言。稍后再来看看吧。'), { mailboxContent: true });
                 if (responseResult.toolCalls.length) {
                     assistantMessage = ensureAssistantMessage();
                     syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
@@ -5661,7 +5663,10 @@ const app = createApp({
                 }
                 const cancelled = error.name === 'AbortError';
                 const errorMessage = cancelled ? '生成已中止' : (error.message || '生成失败');
-                if (proactive && !cancelled) showToast(`主动消息失败，本次回访不再重试：${errorMessage}`, 'warning');
+                if (mailbox) {
+                    RPHubMailbox.trace(cancelled ? 'cancelled' : error.mailboxContent ? 'content_rejected' : 'channel_error', proactive.messageId);
+                    if (!cancelled) showToast(error.mailboxContent ? error.message : '这次没能完整收到小纸条。稍后再来看看吧。', 'warning');
+                } else if (proactive && !cancelled) showToast(`主动消息失败，本次回访不再重试：${errorMessage}`, 'warning');
                 const targetMessage = assistantMessage || continuingAssistantMessage;
                 if(error.contextLimitExceeded && pendingReceipt && sameScope()) {
                     recordWorldReceipt({...pendingReceipt,status:'capacity_rejected',sent:false,turnStart:false,
@@ -5688,7 +5693,7 @@ const app = createApp({
                 if (assistantMessage?.content) {
                     const styleFilterHits = [];
                     assistantMessage.content = filterBlockedStyleText(assistantMessage.content, {
-                        log: true,
+                        log: !mailbox,
                         collect: styleFilterHits
                     });
                     const previousHits = continuingAssistantMessage && Array.isArray(assistantMessage.styleFilterHits)
@@ -5713,18 +5718,23 @@ const app = createApp({
                 }
                 if (mailbox) {
                     if (!generationFailed && !wasCancelled && !requestSignal.aborted && proactive.isCurrent()) {
-                        const record = await RPHubMailbox.append(getMainDb(), {
-                            id: proactive.messageId, characterId: generationCharacterId,
-                            characterName: currentCharacter.value?.name || '',
-                            content: parseCot(assistantMessage?.content || '').main,
-                            createdAt: Date.now(), sourceMainScopeId: generationScope,
-                            sourceMainMessageId: generationHistory.at(-1)?.id || null,
-                            developmentTest: proactive.developmentTest === true
-                        }, requestSignal);
+                        try {
+                            await RPHubMailbox.append(getMainDb(), {
+                                id: proactive.messageId, characterId: generationCharacterId,
+                                characterName: currentCharacter.value?.name || '',
+                                content: parseCot(assistantMessage?.content || '').main,
+                                createdAt: Date.now(), sourceMainScopeId: generationScope,
+                                sourceMainMessageId: generationHistory.at(-1)?.id || null,
+                                developmentTest: proactive.developmentTest === true
+                            }, requestSignal);
+                        } catch (error) {
+                            RPHubMailbox.trace(error.mailboxContent ? 'content_rejected' : 'save_unconfirmed', proactive.messageId);
+                            throw error;
+                        }
+                        RPHubMailbox.trace('saved', proactive.messageId);
                         if (proactive.isCurrent()) {
-                            mailboxMessages.value = await RPHubMailbox.read(getMainDb(), generationCharacterId);
                             showMailbox.value = true;
-                            showToast('老公的新留言已放进留言箱 💌', 'success');
+                            if (await refreshMailbox(proactive.messageId)) showToast('老公的新留言已放进留言箱 💌', 'success');
                         }
                     }
                 } else {
@@ -5795,18 +5805,35 @@ const app = createApp({
         const mailboxLoadError = ref('');
         const mailboxDevelopmentEnabled = ref(false); // intentionally not persisted; reset on every reload
         let mailboxLoadEpoch = 0;
-        const refreshMailbox = async () => {
+        const refreshMailbox = async (savedId = null) => {
             const epoch = ++mailboxLoadEpoch;
             const id = currentCharacter.value?.uuid;
-            mailboxMessages.value = [];
             mailboxLoadError.value = '';
             if (!id) return;
             mailboxLoading.value = true;
             try {
-                const messages = await RPHubMailbox.read(getMainDb(), id);
-                if (epoch === mailboxLoadEpoch && currentCharacter.value?.uuid === id) mailboxMessages.value = messages;
+                const read = async () => {
+                    const messages = await RPHubMailbox.read(getMainDb(), id);
+                    if (savedId && !messages.some(message => message.id === savedId)) throw new Error('Missing saved note');
+                    return messages;
+                };
+                let messages;
+                try { messages = await read(); }
+                catch (error) {
+                    if (!savedId || epoch !== mailboxLoadEpoch) throw error;
+                    RPHubMailbox.trace('read_failed', savedId);
+                    messages = await read();
+                }
+                if (epoch !== mailboxLoadEpoch || currentCharacter.value?.uuid !== id) return false;
+                mailboxMessages.value = messages;
+                mailboxLoadError.value = '';
+                return true;
             } catch (_) {
-                if (epoch === mailboxLoadEpoch) mailboxLoadError.value = '留言读取失败，请稍后重新打开';
+                if (epoch === mailboxLoadEpoch) {
+                    RPHubMailbox.trace('read_failed', savedId);
+                    mailboxLoadError.value = savedId ? '小纸条已经收好，暂时没能打开。' : '暂时没能打开留言箱。';
+                }
+                return false;
             } finally {
                 if (epoch === mailboxLoadEpoch) mailboxLoading.value = false;
             }
@@ -5834,7 +5861,11 @@ const app = createApp({
         const checkProactiveOffer = async () => {
             const epoch = ++proactiveCheckEpoch;
             proactiveOffer.value = null;
-            if (!proactiveScopeReady() || proactiveVisitConsumed) return;
+            if (!proactiveScopeReady() || proactiveVisitConsumed) {
+                if (!proactiveVisitConsumed && proactiveSettings.enabled && document.visibilityState === 'visible')
+                    RPHubMailbox.trace('not_ready');
+                return;
+            }
             const id = currentCharacter.value.uuid;
             try {
                 const state = await RPHubProactive.read(getMainDb());
@@ -5849,9 +5880,11 @@ const app = createApp({
                     && RPHubProactive.eligible(state, id, RPHubProactive.normalize(proactiveSettings), now)) {
                     proactiveOffer.value = { id, lastInteraction: state.characters[id].lastInteraction,
                         history: chatHistory.value, length: chatHistory.value.length };
+                } else if (proactiveSettings.enabled) {
+                    RPHubMailbox.trace('not_eligible');
                 }
             } catch (error) {
-                console.warn('[主动消息] 无法读取触发记录', error);
+                RPHubMailbox.trace('eligibility_read_failed');
             }
         };
         const recordProactiveInteraction = (id = currentCharacter.value?.uuid) => {
@@ -5868,7 +5901,8 @@ const app = createApp({
                 : proactiveOfferVisible.value;
             if (!offer || !canConfirm || chatHistory.value !== offer.history
                 || chatHistory.value.length !== offer.length || !settings.apiUrl || !settings.apiKey || !settings.model) {
-                showToast('请确认主线会话及 API 配置后重试', 'warning');
+                RPHubMailbox.trace('not_ready');
+                showToast('请先回到主线聊天，确认聊天模型已设置好，再来收小纸条。', 'warning');
                 return;
             }
             const scope = getCurrentStoryBranchScopeId();
@@ -5877,6 +5911,15 @@ const app = createApp({
                 && getCurrentStoryBranchScopeId() === scope && chatHistory.value === offer.history
                 && epoch === _characterSwitchEpoch && !storyBranchSwitching.value
                 && switchingCharacterIndex.value === -1;
+            if (proactiveBusy.value) return;
+            const messageId = generateUUID();
+            let dispatched = false;
+            let reservation;
+            const markDispatched = kind => {
+                if (!isCurrent() || !proactiveSettings.enabled || document.visibilityState !== 'visible') throw createAbortReason();
+                dispatched = true;
+                RPHubMailbox.trace(kind === 'embedding' ? 'embedding_dispatched' : 'dispatched', messageId);
+            };
             proactiveBusy.value = true;
             proactiveVisitConsumed = true;
             proactiveOffer.value = null;
@@ -5892,19 +5935,40 @@ const app = createApp({
                     return;
                 }
                 const now = Date.now();
-                const claimed = await RPHubProactive.claim(getMainDb(), offer.id,
+                reservation = await RPHubProactive.claim(getMainDb(), offer.id,
                     RPHubProactive.normalize(proactiveSettings), now, offer.lastInteraction,
-                    { developmentTest, expectedSerial: offer.attemptSerial || 0 });
-                if (!claimed) { showToast('今日额度已用完或本次回访已处理，请稍后再来', 'info'); return; }
+                    { developmentTest, receipt: true, expectedSerial: offer.attemptSerial || 0 });
+                if (!reservation) {
+                    RPHubMailbox.trace('not_eligible', messageId);
+                    showToast('这次暂时不能再收小纸条，稍后回来看一眼吧。', 'info');
+                    return;
+                }
                 if (!isCurrent() || !proactiveSettings.enabled
                     || chatHistory.value.length !== offer.length || document.visibilityState !== 'visible') return;
                 await generateResponse(now, { proactive: { scope, history: offer.history, isCurrent,
-                    mailbox: true, messageId: generateUUID(), developmentTest, lastInteraction: offer.lastInteraction,
+                    mailbox: true, messageId, markDispatched, developmentTest, lastInteraction: offer.lastInteraction,
                     instruction: RPHubMailbox.prompt(offer.lastInteraction, now) } });
             } catch (error) {
-                showToast(`主动消息未完成：${error.message || '请稍后回访'}`, 'warning');
+                showToast(dispatched ? '这次没能确认小纸条是否收好，可以先打开留言箱看看。' : '这次没能发出请求，稍后回到聊天再看看吧。', 'warning');
             } finally {
-                proactiveBusy.value = false;
+                try {
+                    if (!dispatched) {
+                        RPHubMailbox.trace('not_dispatched', messageId);
+                        if (reservation) {
+                            if (await RPHubProactive.releaseUnsent(getMainDb(), offer.id, reservation)) {
+                                showToast('这次没有发出请求，名额已留好。', 'info');
+                            } else {
+                                RPHubMailbox.trace('reservation_changed', messageId);
+                                showToast('这次没有发出请求，但名额记录已变化。请稍后再看。', 'info');
+                            }
+                        }
+                        proactiveVisitConsumed = false;
+                    }
+                } catch {
+                    showToast('暂时无法核对本次名额，请稍后再打开。', 'warning');
+                } finally {
+                    proactiveBusy.value = false;
+                }
             }
         };
         const requestMailboxDevelopmentTest = async () => {
@@ -5923,7 +5987,7 @@ const app = createApp({
                     lastInteraction: state.characters[id].lastInteraction,
                     attemptSerial: state.characters[id].attemptSerial || 0 };
                 await confirmProactiveMessage({ developmentTest: true });
-            } catch (_) { showToast('开发测试未完成，请检查留言存储和 API 配置', 'warning'); }
+            } catch (_) { showToast('暂时没能准备好这次留言，稍后重新打开看看。', 'warning'); }
         };
         const handleProactiveVisibility = () => {
             if (document.visibilityState === 'hidden') {
@@ -5938,6 +6002,9 @@ const app = createApp({
             }
         };
         const handleProactivePageShow = () => handleProactiveVisibility();
+        watch(isConversationBusy, (busy, previous) => {
+            if (!busy && previous) checkProactiveOffer();
+        }, { flush: 'sync' });
         watch(proactiveSettings, () => {
             if (!proactiveReady) return;
             try { localStorage.setItem(proactiveConfigKey, JSON.stringify(RPHubProactive.normalize(proactiveSettings))); }
@@ -6398,7 +6465,7 @@ const app = createApp({
             }
         };
 
-        const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel()) => {
+        const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel(), onDispatch) => {
             if (!settings.apiUrl || !settings.apiKey) throw new Error('请先配置 API 地址和 Key');
             if (!model) throw new Error('请先选择向量模型');
 
@@ -6409,7 +6476,7 @@ const app = createApp({
             const apiUrl = settings.apiUrl;
             const apiKey = settings.apiKey;
             const data = await requestJson({
-                url: buildApiEndpoint(apiUrl, 'embeddings'), apiKey, signal,
+                url: buildApiEndpoint(apiUrl, 'embeddings'), apiKey, signal, onDispatch,
                 body: { model, input: normalizedInputs.length === 1 ? normalizedInputs[0] : normalizedInputs }
             });
             recordApiUsage(getApiUsagePayload(data), {
@@ -6511,7 +6578,8 @@ const app = createApp({
                 && memorySettings.mode === MEMORY_MODE_ENHANCED;
             try {
                 const model = getMemoryEmbeddingModel(), apiUrl = settings.apiUrl;
-                const [queryVector] = await requestMemoryEmbeddings([query], signal);
+                const onEmbeddingDispatch = proactive?.markDispatched ? () => proactive.markDispatched('embedding') : undefined;
+                const [queryVector] = await requestMemoryEmbeddings([query], signal, getMemoryEmbeddingModel(), onEmbeddingDispatch);
                 if (!isCurrent()) return [];
                 if (model === getMemoryEmbeddingModel() && apiUrl === settings.apiUrl)
                     reuseQuery?.({vector:queryVector, model, apiUrl});

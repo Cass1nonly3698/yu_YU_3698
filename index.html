@@ -2573,11 +2573,11 @@
                                 <input type="number" min="2" max="168" v-model.number="proactiveSettings.intervalHours" class="w-20 border rounded px-2 py-1"></label>
                             <label class="block">每日上限（最多 3 次）
                                 <input type="number" min="1" max="3" v-model.number="proactiveSettings.dailyLimit" class="w-20 border rounded px-2 py-1"></label>
-                            <p class="mt-2 text-xs text-gray-500">默认关闭；回访后点击提示才生成。次数按北京时间、所有角色合计，失败及取消也计次。首次安装从当前时间开始记录。新留言单独保存，不接入主线和长期记忆。</p>
+                            <p class="mt-2 text-xs text-gray-500">默认关闭；回访后点击提示才生成。次数按北京时间、所有角色合计，请求发出后，即使失败或取消也计次。首次安装从当前时间开始记录。新留言单独保存，不接入主线和长期记忆。</p>
                             <details class="mt-3 text-xs text-gray-500">
                                 <summary class="cursor-pointer">开发验收</summary>
                                 <label class="flex items-center gap-2 mt-2"><span class="relative inline-flex flex-none items-center"><input type="checkbox" v-model="mailboxDevelopmentEnabled" class="settings-toggle-input sr-only"><span class="settings-toggle" aria-hidden="true"></span></span>临时启用立即测试（刷新后关闭）</label>
-                                <p class="mt-1">仅跳过等待时间，每次点击会调用一次当前模型的付费 API，仍计入每日上限；失败、取消也计次。</p>
+                                <p class="mt-1">仅跳过等待时间，每次点击会调用一次当前模型的付费 API，发出请求后就计入每日上限。</p>
                                 <button v-if="mailboxDevelopmentEnabled" type="button" @click="currentView = 'chat'"
                                     class="mt-2 border rounded-lg px-3 py-2">前往聊天页进行测试</button>
                             </details>
@@ -3050,7 +3050,7 @@
                 </div>
                 <p class="text-xs text-gray-500 mb-4">{{ currentCharacter?.name }}的日常通讯。时间为现实北京时间；愿望和计划不代表已发生的剧情。留言不推进主线，也不进入长期记忆。</p>
                 <p v-if="mailboxLoading" class="text-sm text-gray-500">正在打开留言箱…</p>
-                <p v-else-if="mailboxLoadError" class="text-sm text-red-500">{{ mailboxLoadError }}</p>
+                <p v-else-if="mailboxLoadError" class="text-sm text-red-500">{{ mailboxLoadError }} <button type="button" @click="openMailbox">重新读取</button></p>
                 <p v-else-if="!mailboxMessages.length" class="text-sm text-gray-500 py-6 text-center">这里还没有留言，等下一次小小的想念。</p>
                 <ol v-else class="space-y-3">
                     <li v-for="message in [...mailboxMessages].reverse()" :key="message.id" class="rounded-xl border border-primary-100 bg-primary-50/40 p-4">
