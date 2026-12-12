@@ -1637,6 +1637,8 @@ const app = createApp({
                         try {
                             if (!getMainDb()) await initDB();
                             await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false });
+                            if(globalThis.ChantLab?.enabled&&storyScopeId===ChantLab.owner())
+                                await ChantArchive.afterCommit(historyToSave).catch(()=>{});
                             return true;
                         } catch (error) {
                             lastError = error;
@@ -1685,6 +1687,7 @@ const app = createApp({
         ) => {
             if (!storyScopeId || (!_classicMemoriesLoaded && memorySource === classicMemories.value)) return;
             if (!getMainDb()) await initDB();
+            if(globalThis.ChantConnection&&globalThis.ChantHistory)memorySource=ChantHistory.prune(memorySource);
             await setScopedStoredValue('classic_memories', storyScopeId, cloneForStorage(memorySource), { clone: false });
         };
 
@@ -3152,7 +3155,7 @@ const app = createApp({
             const byTurn = new Map();
             const secondaryByAssistantId = new Map();
             const secondaryRanges = [];
-            classicMemories.value.filter(memory => memory.enabled !== false).forEach(memory => {
+            classicMemories.value.filter(memory => memory.enabled !== false && !memory.chantSource).forEach(memory => {
                 if (isSecondaryClassicMemory(memory)) {
                     (memory.sourceAssistantIds || []).forEach(id => secondaryByAssistantId.set(id, memory));
                     secondaryRanges.push({
@@ -3941,14 +3944,8 @@ const app = createApp({
             );
             return [String(content || '').trim(), ...descriptions].filter(Boolean).join('\n\n');
         };
-        const buildChatMessageContent = (message, content) => {
-            const images = getMessageImages(message).filter(image => image.dataUrl);
-            if (!images.length) return content;
-            return [
-                ...(content ? [{ type: 'text', text: content }] : []),
-                ...images.map(image => ({ type: 'image_url', image_url: { url: image.dataUrl, detail: 'high' } }))
-            ];
-        };
+        const buildChatMessageContent = (message, content) =>
+            window.RPHubUtils.chatImageContent(content, getMessageImages(message));
         const clearPendingChatImages = () => {
             chatImageSelectionEpoch++;
             pendingChatImages.value = [];
@@ -3959,12 +3956,6 @@ const app = createApp({
         const removePendingChatImage = (id) => {
             pendingChatImages.value = pendingChatImages.value.filter(image => image.id !== id);
         };
-        const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error('图片读取失败'));
-            reader.readAsDataURL(file);
-        });
         const requestChatImageSelection = (input) => {
             if (pendingChatImages.value.length + pendingChatImageReadCount.value >= MAX_CHAT_IMAGES) {
                 showToast(`单次最多上传 ${MAX_CHAT_IMAGES} 张图片`, 'warning');
@@ -3992,7 +3983,7 @@ const app = createApp({
                 const images = await Promise.all(files.map(async file => ({
                     id: generateUUID(),
                     name: file.name,
-                    dataUrl: await compressImage(await readFileAsDataUrl(file), 1600, 0.86)
+                    dataUrl: await window.RPHubUtils.prepareChatImage(file)
                 })));
                 if (selectionEpoch !== chatImageSelectionEpoch) return;
                 pendingChatImages.value.push(...images);
@@ -4409,7 +4400,7 @@ const app = createApp({
             const turnInfo = snapshot.turns.find(item => item.turn === turn);
             const assistantIds = new Set(getClassicTurnSourceIds(turnInfo, 'assistant'));
             classicMemories.value = classicMemories.value.flatMap(memory => {
-                if (!isSecondaryClassicMemory(memory)) return [memory];
+                if (memory.chantSource || !isSecondaryClassicMemory(memory)) return [memory];
                 const range = getClassicMemoryTurnRange(memory);
                 const matchesSource = (memory.sourceAssistantIds || []).some(id => assistantIds.has(id));
                 return matchesSource || (turn >= range.start && turn <= range.end)
@@ -5132,6 +5123,7 @@ const app = createApp({
             let mailboxBody;
             let wasCancelled = false;
             let toolResponse = null;
+            let archiveOffered=false,archiveQuotes=null;
             const requestToolUis = new Map();
             const requestSignal = abortController.value.signal;
 
@@ -5299,7 +5291,7 @@ const app = createApp({
                             } else if(named || worldApi.intent(userQuery)) {
                                 function* mainlineTexts() {
                                     for(const row of chatHistory.value)if(row && row!==latestUserMessage && !row.worldDiscussion)yield row.content;
-                                    for(const item of getSummarySources(classicMemories.value))if(!item.worldDiscussion)yield item.summary;
+                                    for(const item of getSummarySources(classicMemories.value))if(!item.worldDiscussion&&!item.chantSource)yield item.summary;
                                 }
                                 recallTurn.picks=await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent:named,
                                     budget:worldApi.storyBudget(userQuery,named),assessment:recallTurn.assessment,
@@ -5325,6 +5317,23 @@ const app = createApp({
                         ? {...m,content:m.content.replace(activeToolPrompt,buildActiveToolSystemPrompt(requestTools, activeToolDepth > 0))} : m);
                 }
 
+                if (!proactive && !mailbox && !worldDiscussion && requestBranch===STORY_BRANCH_MAIN_ID &&
+                    globalThis.ChantLab?.enabled && sameScope() && latestUserMessage && !journalForeign(latestUserMessage)) {
+                    archiveOffered=generationCharacterId===ChantLab.owner() && !activeToolDepth && !continuingAssistantMessage &&
+                        !recallTurn.reference && !localStorage.getItem('rp_hub_full_backup_pending_v1') &&
+                        !(requestTools.length && getActiveToolAggressiveness()==='force');
+                    const long=archiveOffered?await globalThis.ChantTrial?.recall(parseCot(latestUserMessage.content).main,'shore').catch(()=>null):null;
+                    if(long&&sameScope())messages=[{role:'system',content:'来自已授权的微信长期记忆：'+long.text},...messages];
+                    if(archiveOffered){
+                        try{
+                            const r=await ChantConnection.request('/chant-api/sharing',{signal:AbortSignal.timeout(1200)});
+                            const consent=r.ok?await r.json():null;
+                            archiveOffered=!!(consent?.incoming && !consent.paused && sameScope() && ChantGroups.names.family);
+                        }catch{archiveOffered=false}
+                    }
+                    const note=await ChantLab.context(generationCharacterId);
+                    if(note && sameScope()) messages=[{role:'system',content:note},...messages];
+                }
                 if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
                     const previous=chatHistory.value[latestUserIndex-1];
                     const crossWorld=journalForeign;
@@ -5566,13 +5575,14 @@ const app = createApp({
                     } : null,
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
-                    tools: buildActiveToolDefinitions(requestTools),
+                    tools: [...buildActiveToolDefinitions(requestTools),...(archiveOffered?[await ChantArchive.toolDefinition()]:[])],
                     requireTool: activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
+                        if(archiveOffered&&toolCalls)toolCalls=toolCalls.filter(c=>c.function?.name!==ChantArchive.toolName);
                         if (proactive && !proactive.isCurrent()) throw createAbortReason();
                         if (mailbox) return; // Display once, after validation and commit.
                         const content = !assistantMessage && !String(rawContent).trim() ? '' : rawContent;
@@ -5609,6 +5619,28 @@ const app = createApp({
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
+                if(archiveOffered){
+                    const calls=responseResult.toolCalls.filter(call=>call.function?.name===ChantArchive.toolName);
+                    if(calls.length){
+                        responseResult.toolCalls=responseResult.toolCalls.filter(call=>call.function?.name!==ChantArchive.toolName);
+                        if(!responseResult.toolCalls.length){
+                            let args;try{args=JSON.parse(calls[0].function.arguments)}catch{}
+                            const complete=['stop','tool_calls'].includes(responseResult.finishReason);
+                            if(complete && calls.length===1 && args)archiveQuotes=args.sent;
+                            if(!responseResult.content?.trim()){
+                                if(!complete||typeof args?.reply!=='string'||!args.reply.trim())throw Error('这次没有收到完整回复。');
+                                responseResult.content=args.reply;
+                                if(responseResult.isStream){
+                                    if(assistantMessage)appendAssistantText(assistantMessage,'content',args.reply);
+                                    else assistantMessage=ensureAssistantMessage(args.reply);
+                                    stampReplyTime();
+                                }
+                            }
+                        }else if(responseResult.assistantMessage?.tool_calls){
+                            responseResult.assistantMessage.tool_calls=responseResult.toolCalls.map(({index,...call})=>call);
+                        }
+                    }
+                }
                 if (activeToolDepth > 0 && !responseResult.toolCalls.length
                     && !visibleReplyLength(responseResult.content)) {
                     throw new Error('工具调用完成，但本次续答没有可显示的正文。');
@@ -5749,7 +5781,11 @@ const app = createApp({
                     }
                 } else {
                     collapseActiveNativeReasoning();
-                    await saveChatHistoryNow(generationScope, generationHistory);
+                    const saved=await saveChatHistoryNow(generationScope, generationHistory);
+                    if(saved && archiveQuotes && sameScope() && !generationFailed && !wasCancelled && !requestSignal.aborted && !toolResponse && assistantMessage?.id){
+                        try{await ChantArchive.save(latestUserMessage.id,assistantMessage.id,archiveQuotes)}
+                        catch{showToast('微信选段没有存好，可以在对应的 Chant 聊天里补存原文。','warning')}
+                    }
                 }
                 if (!proactive) recordProactiveInteraction();
                 else if (!mailbox && assistantMessage?.content) {
@@ -6203,8 +6239,8 @@ const app = createApp({
             };
         };
 
-        const requestClassicMemoryCompletion = async (requestMessages, signal) => {
-            const model = String(memorySettings.classicModel || '').trim();
+        const requestClassicMemoryCompletion = async (requestMessages, signal, explicitModel) => {
+            const model = String(explicitModel || memorySettings.classicModel || '').trim();
             if (!settings.apiUrl || !settings.apiKey) throw new Error('请先配置 API 地址和 Key');
             if (!model) throw new Error('请先选择总结模型');
 
@@ -6251,6 +6287,7 @@ const app = createApp({
         } : {};
 
         const requestClassicSecondarySummary = async (group, signal) => {
+            if(group.some(m=>m.chantSource))throw Error('微信记忆仅由家庭授权通道整理。');
             const ordered = [...group].sort((a, b) => Number(a.turn) - Number(b.turn));
             const startTurn = Number(ordered[0]?.turn) || 1;
             const endTurn = Number(ordered[ordered.length - 1]?.turn) || startTurn;
@@ -6278,6 +6315,7 @@ const app = createApp({
         ).filter(item => !isSecondaryClassicMemory(item));
 
         const trimClassicMemoriesToTurn = (items, lastTurn) => items.flatMap(memory => {
+            if(memory.chantSource)return [memory];
             if (!isSecondaryClassicMemory(memory)) {
                 return Number(memory?.turn) <= lastTurn ? [memory] : [];
             }
@@ -6411,7 +6449,7 @@ const app = createApp({
         const restoreSecondaryClassicMemoriesForTurnCount = (totalTurns) => {
             const compressionLimit = Math.max(0, Number(totalTurns) - CLASSIC_SECONDARY_KEEP_TURNS);
             classicMemories.value = classicMemories.value.flatMap(memory => {
-                if (!isSecondaryClassicMemory(memory) || getClassicMemoryTurnRange(memory).end <= compressionLimit) return [memory];
+                if (memory.chantSource || !isSecondaryClassicMemory(memory) || getClassicMemoryTurnRange(memory).end <= compressionLimit) return [memory];
                 const sourceMemories = getSecondaryClassicSourceMemories(memory);
                 if (!sourceMemories.length) return [memory];
                 return sourceMemories;
@@ -6419,6 +6457,7 @@ const app = createApp({
         };
 
         const retryClassicMemory = async (memory) => {
+            if(memory?.chantSource){showToast("请从 Chant 的原微信更新这条记忆","warning");return}
             if (!memory?.id || retryingClassicMemoryId.value) return;
             const oldDiscussion = entry => entry.dialogueMemoryVersion !== 1
                 && (entry.worldDiscussion || String(entry.summary || '').includes(worldDiscussionNote));
@@ -6585,8 +6624,8 @@ const app = createApp({
             memory.embeddingModel === model && memory.embeddingApiUrl === apiUrl
             && getSummaryEmbedding(memory).length > 0;
 
-        const canIndexMainlineSummary = memory => !memory.worldDiscussion
-            || (activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && memory.dialogueMemoryVersion === 1);
+        const canIndexMainlineSummary = memory => !memory.chantSource && (!memory.worldDiscussion
+            || (activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && memory.dialogueMemoryVersion === 1));
         const getSummaryEmbeddingJobs = (snapshot, sources = getSummarySources(classicMemories.value)) => {
             const model = getMemoryEmbeddingModel();
             const apiUrl = settings.apiUrl;
@@ -6686,6 +6725,118 @@ const app = createApp({
                 return [];
             }
         };
+
+        // The authenticated adapter shares the existing mainline memory store. Preview calls stay on loopback.
+        if(globalThis.ChantLab?.enabled){
+            if(window.ChantConnection){
+                const pruneChant=()=>{
+                    const rows=ChantHistory.prune(classicMemories.value);
+                    if(rows!==classicMemories.value)classicMemories.value=rows;
+                };
+                window.addEventListener('chant-prune',pruneChant);
+                window.addEventListener('storage',e=>{if(e.key===ChantHistory.fence)pruneChant()});
+                document.addEventListener('shore-classic-ready',pruneChant);
+            }
+            const scopeReady=()=>startupChatReady.value && !storyBranchSwitching.value &&
+                activeStoryBranchId.value===STORY_BRANCH_MAIN_ID && currentCharacter.value?.uuid===ChantLab.owner() &&
+                !!ChantLab.owner() && window.ChantConnection && !localStorage.getItem('rp_hub_full_backup_pending_v1');
+            const safe=()=>scopeReady()&&_classicMemoriesLoaded;
+            async function ready(){
+                if(scopeReady()&&!_classicMemoriesLoaded){
+                    // Startup restores recent chat before the IndexedDB summary store.
+                    await new Promise(resolve=>{
+                        const done=()=>{clearTimeout(timer);document.removeEventListener('shore-classic-ready',done);resolve()};
+                        const timer=setTimeout(done,1200);
+                        document.addEventListener('shore-classic-ready',done,{once:true});
+                    });
+                }
+                return safe();
+            }
+            async function nativeSources(id=''){
+                const response=await (window.ChantConnection?.request||fetch.bind(window))('/chant-api/native-sources'+(id?'/'+id:''),{cache:'no-store'});
+                if(!response.ok)throw Error('暂时读不到已授权的微信。');
+                return response.json();
+            }
+            const organize=(generation,op,data)=>window.ChantConnection.api('/chant-api/organize',{generation,op,...data});
+            const leafOf=m=>({id:m.chantSource.id,text:m.summary,proof:m.chantSource.proof});
+            async function ingestNative(){
+                if(!await ready())return;
+                const access=await nativeSources();
+                if(!access.grant||!safe())return;
+                const allowed=new Set(access.ids);
+                for(const id of allowed){
+                    if(!safe())return;
+                    if(getSummarySources(classicMemories.value).some(m=>m.chantSource?.id===id))continue;
+                    const source=await nativeSources(id);
+                    if(!safe()||source?.grant!==access.grant||!source.group)return;
+                    let proof;
+                    const entry=await ChantLongMemory.prepare(source.group,null,{
+                        summarize:async()=>{
+                            const result=await organize(access.grant,'summary',{id});
+                            proof=result.proof;
+                            return result.summary;
+                        },
+                        index:async text=>{
+                            if(!safe())throw Error('请回到已配对的主线。');
+                            const {vector,space}=await organize(access.grant,'index',{leaf:{id,text,proof}});
+                            return {...quantizeEmbeddingForStorage(vector),embeddingModel:space||'chant-family-v1',embeddingApiUrl:'chant-family'};
+                        }
+                    });
+                    if(proof&&entry)entry.chantSource.proof=proof;
+                    const check=await nativeSources();
+                    if(!entry||!safe()||check.grant!==access.grant||!check.ids.includes(id))return;
+                    if(window.ChantConnection&&!ChantHistory.prune([entry]).length)return;
+                    entry.no=getNextClassicMemoryNo(classicMemories.value);
+                    classicMemories.value=[...classicMemories.value,markRuntimeRaw(entry)];
+                    await saveClassicMemoriesNow();
+                }
+                const group=await ChantLongMemory.compact(classicMemories.value,CLASSIC_SECONDARY_GROUP_SIZE,m=>safe()&&allowed.has(m.chantSource?.id),
+                    window.ChantConnection?async rows=>(await organize(access.grant,'compress',{leaves:rows.map(leafOf)})).summary:requestClassicSecondarySummary);
+                if(group){
+                    const check=await nativeSources();
+                    if(!safe()||check.grant!==access.grant||!group.sourceMemories.every(m=>check.ids.includes(m.chantSource.id)&&classicMemories.value.includes(m)))return;
+                    group.no=getNextClassicMemoryNo(classicMemories.value);
+                    classicMemories.value=[...classicMemories.value.filter(m=>!group.sourceMemories.includes(m)),markRuntimeRaw(group)];
+                    await saveClassicMemoriesNow();
+                }
+            }
+            let tail=Promise.resolve();
+            window.ChantTrial={
+                collect(){const work=tail.then(ingestNative);tail=work.catch(()=>{});return work;},
+                async recall(query,direction){
+                    if(!await ready()||!['shore','chant'].includes(direction))return null;
+                    const native=await nativeSources();
+                    if(!safe())return null;
+                    const permits=native.grant&&(direction==='shore'||native.incoming);
+                    const leaves=permits?getSummarySources(classicMemories.value).filter(m=>m.enabled!==false&&native.ids.includes(m.chantSource?.id)):[];
+                    // Mainline query text stays on the device. Reuse the existing local summary text for the match.
+                    if(window.ChantConnection&&direction==='shore'){
+                        const chars=Array.from(query.replace(/[^\p{L}\p{N}]/gu,''));
+                        const terms=[...new Set(chars.slice(1).map((c,i)=>chars[i]+c))];
+                        const ranked=leaves.map(m=>({m,score:terms.filter(t=>m.summary.includes(t)).length})).sort((a,b)=>b.score-a.score);
+                        if(!safe()||!ranked.length||ranked[0].score<Math.max(2,terms.length*0.15))return null;
+                        const access=await nativeSources();
+                        if(!safe()||access.grant!==native.grant||!access.ids.includes(ranked[0].m.chantSource.id))return null;
+                        return {text:ranked[0].m.summary};
+                    }
+                    const lookup=leaves.length&&window.ChantConnection?
+                        await organize(native.grant,'query',{query,direction,requestId:crypto.randomUUID()}):null;
+                    const qvec=lookup?.vector;
+                    let best=null,score=SUMMARY_RECALL_MIN_SIMILARITY;
+                    for(const leaf of leaves){
+                        if(window.ChantConnection&&(lookup?.space||'chant-family-v1')!==leaf.embeddingModel)continue;
+                        const embedded=getSummaryEmbedding(leaf);
+                        if(!embedded?.length||qvec?.length!==embedded.length)continue;
+                        const v=cosineSimilarity(qvec,embedded);if(v>=score){best=leaf;score=v;}
+                    }
+                    if(best){
+                        const check=await nativeSources();
+                        if(safe()&&native.grant===check.grant&&check.ids.includes(best.chantSource.id)&&(direction==='shore'||check.incoming))return {native:true,proof:best.chantSource.proof,id:best.chantSource.id,grant:check.grant,revision:1,text:best.summary};
+                    }
+                    return null;
+                }
+            };
+        }
 
         const extractKeywordToolTerms = (query) => {
             const cleanQuery = trimMemoryText(query, 300);
@@ -7266,6 +7417,26 @@ const app = createApp({
         }
         const journalCardTag = /<(?:article|section|div|main|p|table|blockquote|body|ul|ol)\b/i;
         const journalForeign = m => m?.worldDiscussion || CoupleCalendarChat.offWorld(parseCot(String(m?.content || '')).main,storyBranches.value);
+        if(globalThis.ChantLab?.enabled)ChantArchive.bind(async (ids,committed)=>{
+            const ready=()=>startupChatReady.value && currentCharacter.value?.uuid===ChantLab.owner() &&
+                activeStoryBranchId.value===STORY_BRANCH_MAIN_ID && !storyBranchSwitching.value &&
+                !localStorage.getItem('rp_hub_full_backup_pending_v1');
+            if(!committed&&!ready())return [];
+            const saved=committed||await getScopedStoredValue('chat',ChantLab.owner());
+            if((!committed&&!ready())||!Array.isArray(saved))return [];
+            return archiveSourceRows(saved,ids);
+        },getMainDb,archiveSourceRows);
+
+        function archiveSourceRows(saved,ids){
+            return saved.map((m,i)=>{
+                if(ids && !ids.has(m?.role==='user'?m.id:saved[i-1]?.id))return null;
+                if(!m?.id||!['user','assistant'].includes(m.role)||m.proactive||m.responseError||journalForeign(m))return null;
+                const images=ChantArchive.attachmentImages(m.imageAttachments);
+                const visible=ChantArchive.visibleSource(stripUiTemplateUpdateBlock(parseCot(String(m.content||'')).main),images);
+                return visible?.trim()||images.length?{id:m.id,role:m.role,content:visible,images,realAt:m.realTimeDisplay?.instant??null}:null;
+            });
+        }
+
         function cardPair(msg,index) {
             const history=chatHistory.value, user=history[index-1];
             if (!startupChatReady.value || storyBranchSwitching.value || isConversationBusy.value ||
@@ -8963,6 +9134,7 @@ const app = createApp({
             }
             classicMemories.value = loaded.summaryMemories;
             _classicMemoriesLoaded = loaded.summaryLoaded;
+            if(globalThis.ChantLab?.enabled)document.dispatchEvent(new Event('shore-classic-ready'));
         };
 
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {

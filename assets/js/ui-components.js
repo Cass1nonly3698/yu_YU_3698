@@ -60,7 +60,7 @@
       <div v-if="open" class="app-navigation-layer an-navigation-layer" @click.self="$emit('close')" @keydown.esc.stop.prevent="$emit('close')" @keydown="trapFocus">
         <section ref="panel" id="app-navigation-panel" class="an-navigation drawer" role="dialog" aria-modal="true" aria-label="岸的一级导航" tabindex="-1">
           <button type="button" class="icon-button close-drawer" @click="$emit('close')" aria-label="收起导航" v-html="residenceIcon('close')"></button>
-          <header class="drawer-brand"><h1>岸</h1><p>Home sweet home ♡</p></header>
+          <header class="drawer-brand"><div style="display:flex;align-items:center;gap:8px"><h1>岸</h1><slot name="chant-entry"></slot></div><p>Home sweet home ♡</p></header>
           <slot></slot>
           <nav class="room-navigation" aria-label="四个生活空间">
             <button v-for="r in residenceRooms" :key="r.view" type="button" :class="['nav-room',r.id]" :aria-current="r.view===currentView?'page':null" @click="selectView(r.view)">

@@ -11,18 +11,27 @@
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
     const SHELLS='rp_hub_shells_v1', SHELL_IMAGES='rp_hub_shell_assets_v1';
     const FRY='rp_hub_fry_journal_v1', FRY_MEDIA='rp_hub_fry_keepsakes_v1';
+    const SOCIAL='rp_hub_chant_social_v1';
     const CALENDAR = 'rp_hub_couple_calendar_v1';
     const NOVEL_LIBRARY = 'rp_hub_novel_library';
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1','fry_journal_v1','fry_keepsakes_v1']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1','fry_journal_v1','fry_keepsakes_v1','chant_social_v1','chant_group_archives_v1','chant_history_v1']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
     }
     const fail = (code, message) => { throw new BackupError(code, message); };
-    const allowed = key => typeof key === 'string' && key.startsWith('rp_hub_') && (
+    const PROFILE = 'rp_hub_chant_profile_v1', MEDIA = 'rp_hub_chant_media_v1_';
+    const isMedia = k => typeof k === 'string' && /^rp_hub_chant_media_v1_[a-f0-9]{64}$/.test(k);
+    const isDeviceRecord = k => k === PROFILE || isMedia(k);
+    const allowedLocal = k => LOCAL.includes(k) || typeof k === 'string' && (
+        /^chant:a:(remark|qiSignature|pins|introduced)$/.test(k) ||
+        /^chant:draft:(qi|[a-f0-9-]{36})(:(voice|place|text))?$/.test(k) ||
+        /^chant:a:read:[a-f0-9-]{36}$/.test(k) ||
+        /^chant:c:archive:[a-zA-Z0-9-]{1,100}:main:[^\s]{1,512}$/.test(k));
+    const allowed = key => isDeviceRecord(key) || typeof key === 'string' && key.startsWith('rp_hub_') && (
         GLOBAL.has(key.slice(7)) || /^(?:chat|classic_memories|branches|mailbox_v2)_.+/.test(key.slice(7)));
     const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const b64 = bytes => {
@@ -125,17 +134,81 @@
         }
         return out;
     }
+    function validateSocial(s) {
+        const invalid=()=>fail('FORMAT','朋友圈资料或图片关联有误，请保留原备份');
+        const shape=(v,fields)=>object(v) && Object.keys(v).length===fields.length &&
+            fields.every(k=>Object.hasOwn(v,k));
+        const distinct=list=>Array.isArray(list)&&new Set(list).size===list.length;
+        const image=v=>typeof v==='string'&&/^data:image\/(jpeg|png|webp|gif);base64,/.test(v);
+        if(!shape(s,['v','profiles','posts','groups','images']) || s.v!==1 || !Array.isArray(s.profiles)
+            || !Array.isArray(s.posts) || !object(s.groups) || !object(s.images)) invalid();
+        const people=new Set(['self','qi']), posts=new Set(), comments=new Set();
+        for(const p of s.profiles){
+            const text=['id','nickname','remark','handle','signature','persona','example'];
+            if(!shape(p,[...text,'avatar','cover','qiFriend','comment','publish']) || !text.every(k=>typeof p[k]==='string')
+                || !p.id || people.has(p.id) || !image(p.avatar) || (p.cover!==''&&!image(p.cover))
+                || ['qiFriend','comment','publish'].some(k=>typeof p[k]!=='boolean')) invalid();
+            people.add(p.id);
+        }
+        for(const group of Object.values(s.groups))if(!distinct(group)||group.some(id=>!people.has(id)))invalid();
+        if(Object.values(s.images).some(v=>!image(v)))invalid();
+        for(const p of s.posts){
+            const fields=['id','author','text','at','photos','viewers','likes','comments'];
+            if(Object.hasOwn(p,'place')){
+                fields.push('place');
+                if(typeof p.place!=='string'||[...p.place].length>80) invalid();
+            }
+            if(Object.hasOwn(p,'source')){
+                fields.push('source');
+                if(!object(p.source)||!['calendar','life','daily'].includes(p.source.kind)||
+                    !['id','revision','stage'].every(k=>typeof p.source[k]==='string')||
+                    !Number.isInteger(p.source.occurrence)||Object.keys(p.source).some(k=>!['kind','id','revision','stage','occurrence','progress'].includes(k))||
+                    (p.source.progress!==undefined && (!shape(p.source.progress,['id','revision']) ||
+                      !['id','revision'].every(k=>typeof p.source.progress[k]==='string')))) invalid();
+            }
+            if(!shape(p,fields) || typeof p.id!=='string'
+                || posts.has(p.id) || !people.has(p.author) || typeof p.text!=='string' || !Number.isSafeInteger(p.at)
+                || !Array.isArray(p.photos) || p.photos.some(id=>!Object.hasOwn(s.images,id)) || !Array.isArray(p.comments)
+                || [p.likes,p.viewers].some(a=>!distinct(a)||a.some(id=>!people.has(id)))) invalid();
+            posts.add(p.id);
+            const thread=new Set();
+            for(const c of p.comments){
+                if(!shape(c,['id','author','at','text','sticker','reply']) || typeof c.id!=='string' || comments.has(c.id)
+                    || !people.has(c.author) || !Number.isSafeInteger(c.at) || typeof c.text!=='string'
+                    || (c.sticker!==''&&!Object.hasOwn(s.images,c.sticker)) || (c.reply!==''&&!thread.has(c.reply)))invalid();
+                thread.add(c.id);comments.add(c.id);
+            }
+        }
+    }
+    const photoFields = ['selfAvatar','qiAvatar','cover','wallpaper'];
+    const imageTypes = ['image/jpeg','image/png','image/gif','image/webp'];
+    function validateDeviceRecord(key, v) {
+        const bad = () => fail('FORMAT','Chant 资料或媒体格式无法核对，已停止恢复');
+        const validFile = f => object(f) && Object.keys(f).length === 2 && imageTypes.includes(f.type) &&
+            f.bytes instanceof Uint8Array && f.bytes.length > 0 && f.bytes.length <= 8*1024*1024;
+        if (!object(v)) bad();
+        if (key === PROFILE) {
+            for (const [k,val] of Object.entries(v)) {
+                if (photoFields.includes(k) ? val !== null && !validFile(val) :
+                    !['nickname','signature'].includes(k) || typeof val !== 'string') bad();
+            }
+        } else if (v.id !== key.slice(MEDIA.length) || !validFile(v.blob) || typeof v.label !== 'string' ||
+            ['favorite','allowed','used'].some(k=>k in v && typeof v[k] !== 'boolean') ||
+            (v.holds !== undefined && (!Array.isArray(v.holds)||v.holds.some(id=>typeof id!=='string'))) ||
+            Object.keys(v).some(k=>!['id','blob','label','favorite','allowed','holds','used'].includes(k))) bad();
+    }
+    const historyApi=()=>typeof module==='object'&&module.exports?require('./chant-history.js'):globalThis.ChantHistory;
     function validate(snapshot) {
         if (!object(snapshot) || snapshot.schema !== 1 || !Array.isArray(snapshot.records) || !Array.isArray(snapshot.local)) fail('FORMAT', '未知备份版本或结构');
         if (Object.keys(snapshot).sort().join(',') !== 'local,records,schema') fail('FORMAT', '备份含未知的数据分区');
-        if (snapshot.records.length > 100000 || snapshot.local.length > LOCAL.length) fail('FORMAT', '记录数量异常');
+        if (snapshot.records.length > 100000 || snapshot.local.length > 100000) fail('FORMAT', '记录数量异常');
         const seen = new Set(), locals = new Set(), records = new Map();
         for (const r of snapshot.records) {
             if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !allowed(r.key) || seen.has(r.key)) fail('FORMAT', '含有未知、受保护或重复的数据键');
             seen.add(r.key); records.set(r.key, r.value); pack(r.value);
         }
         for (const r of snapshot.local) {
-            if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !LOCAL.includes(r.key) || locals.has(r.key) || typeof r.value !== 'string') fail('FORMAT', '本地设置格式无效');
+            if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !allowedLocal(r.key) || locals.has(r.key) || typeof r.value !== 'string') fail('FORMAT', '本地设置格式无效');
             locals.add(r.key);
         }
         if(records.has(SHELLS) || records.has(SHELL_IMAGES)){
@@ -147,6 +220,16 @@
             const fry=typeof module==='object'&&module.exports?require('./fry-journal.js'):globalThis.FryJournal;
             try { fry.validate(records.get(FRY),records.get(FRY_MEDIA)??fry.emptyMedia()); }
             catch (_) {fail('FORMAT','成长手札、留言或图文关联无效');}
+        }
+        for (const [key,value] of records) if (isDeviceRecord(key)) validateDeviceRecord(key,value);
+        if(records.has('rp_hub_chant_history_v1')){
+            try{historyApi().validate(records.get('rp_hub_chant_history_v1'))}catch{fail('FORMAT','微信聊天原文或来源无法核对')}
+        }
+        if(records.has(SOCIAL)) validateSocial(records.get(SOCIAL));
+        if(records.has('rp_hub_chant_group_archives_v1')){
+            const groups=typeof module==='object' && module.exports?require('./chant-groups.js'):globalThis.ChantGroups;
+            try { groups.validate(records.get(groups.key)); }
+            catch { fail('FORMAT','群聊档案或来源关联有误，请保留原备份'); }
         }
         const chars = records.get('rp_hub_characters') || [];
         if (!Array.isArray(chars)) fail('FORMAT', '角色清单无效');
@@ -174,7 +257,7 @@
             }
             if (arrayNames.has(name) && !Array.isArray(value)) fail('FORMAT', '条目集合格式无效');
             if (['settings', 'user', 'memory_settings', 'chat_preferences_v2', 'worldinfo_settings', 'proactive_v1'].includes(name) && !object(value)) fail('FORMAT', '设置记录格式无效');
-            if (GLOBAL.has(name)) continue;
+            if (GLOBAL.has(name) || isDeviceRecord(key)) continue;
             const m = /^(chat|classic_memories|branches|mailbox_v2)_(.+)$/.exec(name);
             const scope = m[2], owner = scope.split('__branch__')[0];
             if (!owners.has(owner)) fail('FORMAT', '资料没有对应的角色 UUID');
@@ -227,20 +310,25 @@
             if (!env.indexedDB?.databases) fail('DATABASE_LIST', '浏览器不支持安全枚举数据库，未打开或创建数据');
             return (await env.indexedDB.databases()).some(db => db.name === name);
         }
-        async function read(name) {
+        async function read(name, table = 'store') {
             if (!await exists(name)) return [];
             const db = await openDB(name);
             try {
-                if (!db.objectStoreNames.contains('store')) fail('FORMAT', '数据库缺少预期的数据表');
+                if (!db.objectStoreNames.contains(table)) fail('FORMAT', '数据库缺少预期的数据表');
                 return await new Promise((resolve, reject) => {
-                    const tx = db.transaction('store', 'readonly'), result = [];
-                    const r = tx.objectStore('store').openCursor();
+                    const tx = db.transaction(table, 'readonly'), result = [];
+                    const r = tx.objectStore(table).openCursor();
                     r.onsuccess = () => { const cursor = r.result; if (cursor) { result.push({ key: cursor.key, value: cursor.value }); cursor.continue(); } };
                     tx.oncomplete = () => resolve(result); tx.onerror = tx.onabort = () => reject(new BackupError('DATABASE', '只读资料检查失败'));
                 });
             } finally { db.close(); }
         }
         async function verifyShellImages(snapshot){
+            for(const {key,value} of snapshot.records)if(isMedia(key)){
+                const bytes=new Uint8Array(await env.crypto.subtle.digest('SHA-256',value.blob.bytes));
+                if(Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('')!==value.id)
+                    fail('INTEGRITY','微信原图与素材编号不一致，已停止处理');
+            }
             const pool=snapshot.records.find(r=>r.key===SHELL_IMAGES)?.value;
             const fryPool=snapshot.records.find(r=>r.key===FRY_MEDIA)?.value?.pool;
             for(const images of [pool,fryPool])for(const [id,image] of Object.entries(images||{})){
@@ -256,12 +344,28 @@
                 for (const record of rows) {
                     const key = typeof record.key === 'string' ? logical(record.key) : record.key;
                     // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
-                    if (!allowed(key) || ([NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES,FRY,FRY_MEDIA].includes(key) && (rows !== primary || record.key !== key)))
+                    if (!allowed(key) || isDeviceRecord(key) || ([SOCIAL,NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES,FRY,FRY_MEDIA].includes(key) && (rows !== primary || record.key !== key)))
                         fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
                     merged.set(key, { key, value: record.value });
                 }
             }
-            const local = LOCAL.flatMap(key => { const value = env.localStorage.getItem(key); return value === null ? [] : [{ key, value }]; });
+            for (const [name, table, isProfile] of [['chant-local-profile','profile',true],['chant-media','assets',false]]) {
+                for (const {key,value} of await read(name,table)) {
+                    if (isProfile && key !== 'home') fail('FORMAT','遇到未知的 Chant 资料格式');
+                    const copy = {...value}, target = isProfile ? PROFILE : MEDIA+key;
+                    for (const field of isProfile ? photoFields : ['blob']) {
+                        if (copy[field] instanceof Blob) copy[field] = {type:copy[field].type, bytes:new Uint8Array(await copy[field].arrayBuffer())};
+                    }
+                    validateDeviceRecord(target,copy);
+                    merged.set(target,{key:target,value:copy});
+                }
+            }
+            const keys = new Set(LOCAL);
+            for (let i=0;i<env.localStorage.length;i++) {
+                const key=env.localStorage.key(i);
+                if (allowedLocal(key)) keys.add(key);
+            }
+            const local = [...keys].flatMap(key => { const value = env.localStorage.getItem(key); return value === null ? [] : [{ key, value }]; });
             return verifyShellImages(validate({ schema: 1, records: [...merged.values()].sort((a, b) => a.key.localeCompare(b.key)), local }));
         }
         async function keyFor(password, salt) {
@@ -325,6 +429,17 @@
             const incomingKeys = new Set(incoming.records.map(r => r.key));
             for (const r of incoming.records) {
                 let value = r.value, prior = records.get(r.key);
+                if(r.key==='rp_hub_chant_history_v1'&&prior)value=historyApi().merge(prior,value);
+                if(r.key===SOCIAL){
+                    const demo=new Set(['preview-studio','preview-friend','preview-walk']);
+                    const posts=value.posts.filter(p=>!demo.has(p.id));
+                    if(posts.length!==value.posts.length){
+                        const images={...value.images};
+                        const stillUsed=posts.some(p=>p.photos.includes('preview-studio-photo') || p.comments.some(c=>c.sticker==='preview-studio-photo'));
+                        if(!stillUsed)delete images['preview-studio-photo'];
+                        value={...value,posts,images};
+                    }
+                }
                 if (r.key === 'rp_hub_settings' && hasTimePreference(prior) && !hasTimePreference(value)) {
                     value = { ...value, realTimePreference: prior.realTimePreference };
                 }
@@ -345,6 +460,39 @@
                 }
                 records.set(r.key, value);
             }
+            // A local deletion outranks a conflicting older archive, including mixed vector groups.
+            const history=records.get('rp_hub_chant_history_v1');
+            if(history?.removed?.length){
+                const api=historyApi(),clean=api.merge(api.empty(),history);
+                records.set(api.key,clean);
+                for(const [key,value] of records)if(key.startsWith('rp_hub_classic_memories_')){
+                    let rows=api.prune(value,clean.removed);
+                    if(rows===value)continue;
+                    // Importing a stale group must not replace newer unrelated
+                    // memories with an empty list for the very same transcript.
+                    const chatKey='rp_hub_chat_'+key.slice('rp_hub_classic_memories_'.length);
+                    const before=target.records.find(r=>r.key===chatKey)?.value;
+                    if(before&&same(before,records.get(chatKey))){
+                        const prior=target.records.find(r=>r.key===key)?.value||[];
+                        const ids=m=>[m.id,...(m.sourceMemories||[]).flatMap(ids)].filter(Boolean);
+                        const seen=new Set(rows.flatMap(ids));
+                        rows=rows.concat(api.prune(prior,clean.removed).filter(m=>m.id&&!ids(m).some(id=>seen.has(id))));
+                    }
+                    records.set(key,rows);
+                }
+                // Either side may have the newer deletion record. Keep independent
+                // favourites and live references, never restore an orphaned original.
+                for(const snapshot of [target,incoming]){
+                    const original=snapshot.records.find(r=>r.key===api.key)?.value;
+                    if(!original)continue;
+                    for(const id of api.retired(original,clean)){
+                        const prior=target.records.find(r=>r.key===MEDIA+id)?.value;
+                        const asset=prior?.favorite?prior:records.get(MEDIA+id);
+                        if(asset?.favorite||asset?.holds?.length)records.set(MEDIA+id,{...asset,used:false});
+                        else records.delete(MEDIA+id);
+                    }
+                }
+            }
             // A diary archive may have no media record until the first link. Its empty
             // media set belongs to the incoming journal, including on a populated target.
             if (incomingKeys.has(FRY) && !incomingKeys.has(FRY_MEDIA) && records.has(FRY_MEDIA))
@@ -353,17 +501,25 @@
             incoming.local.forEach(r => local.set(r.key, r.value));
             return validate({ schema: 1, records: [...records].map(([key, value]) => ({ key, value })).sort((a, b) => a.key.localeCompare(b.key)), local: [...local].map(([key, value]) => ({ key, value })) });
         }
+        function listChanges(before,after){
+            const changes=[];
+            for(const type of ['records','local']){
+                const old=new Map(before[type].map(r=>[r.key,r.value]));
+                for(const r of after[type]){
+                    if(!old.has(r.key)||!same(old.get(r.key),r.value))changes.push({key:r.key,type,conflict:old.has(r.key)});
+                    old.delete(r.key);
+                }
+                if(type==='records')for(const key of old.keys())if(isMedia(key))changes.push({key,type,conflict:true,absent:true});
+            }
+            return changes;
+        }
         async function preflight(archive) {
             return exclusive(async () => {
                 if (env.localStorage.getItem(PENDING)) fail('PENDING', '请先处理上次未完成的恢复');
                 validate(archive.data);
                 await verifyShellImages(archive.data);
                 if (await fingerprint(archive.data) !== archive.digest) fail('INTEGRITY', '备份已被改动');
-                const before = await capture(), after = merge(before, archive.data), changes = [];
-                for (const type of ['records', 'local']) {
-                    const old = new Map(before[type].map(r => [r.key, r.value]));
-                    for (const r of after[type]) if (!old.has(r.key) || !same(old.get(r.key), r.value)) changes.push({ key: r.key, type, conflict: old.has(r.key) });
-                }
+                const before = await capture(), after = merge(before, archive.data), changes = listChanges(before,after);
                 const settingsIn = snapshot => snapshot.records.find(r => r.key === 'rp_hub_settings')?.value;
                 const keepsTimePreference = hasTimePreference(settingsIn(before)) && !hasTimePreference(settingsIn(archive.data));
                 const plan = { archive, targetDigest: await fingerprint(before), afterDigest: await fingerprint(after),
@@ -386,6 +542,32 @@
             }); } finally { db.close(); }
         }
         async function writeMain(entries, job) {
+            // Each database commits atomically. The encrypted recovery journal spans all of them.
+            for (const [name,table,profile] of [['chant-local-profile','profile',true],['chant-media','assets',false]]) {
+                const group = entries.filter(r=>profile ? r.key === PROFILE : isMedia(r.key));
+                if (!group.length) continue;
+                const db = await new Promise((ok,no)=>{
+                    const req=env.indexedDB.open(name,1);
+                    req.onupgradeneeded=()=>req.result.createObjectStore(table,profile?undefined:{keyPath:'id'});
+                    req.onsuccess=()=>ok(req.result);req.onerror=()=>no(req.error);
+                    req.onblocked=()=>no(new BackupError('BUSY','请先关闭其他 Chant 窗口'));
+                });
+                try {
+                    await new Promise((ok,no)=>{
+                        const tx=db.transaction(table,'readwrite'),store=tx.objectStore(table);
+                        tx.oncomplete=ok;tx.onabort=()=>no(tx.error||new BackupError('WRITE','Chant 资料写入失败'));
+                        for(const row of group) {
+                            const key=profile?'home':row.key.slice(MEDIA.length);
+                            if(row.absent){store.delete(key);continue}
+                            const v={...row.value};
+                            for(const field of profile?photoFields:['blob']) if(v[field]) v[field]=new Blob([v[field].bytes],{type:v[field].type});
+                            if(profile)store.put(v,key);else store.put(v);
+                        }
+                    });
+                } finally {db.close()}
+            }
+            entries=entries.filter(r=>!isDeviceRecord(r.key));
+            if (!entries.length) return;
             let db;
             if (await exists(MAIN)) db = await openDB(MAIN);
             else db = await new Promise((resolve, reject) => {
@@ -461,16 +643,13 @@
                 if (await fingerprint(before) !== plan.targetDigest) fail('STALE', '预检后目标资料已变化，请重新预检');
                 const after = merge(before, plan.archive.data);
                 if (await fingerprint(after) !== plan.afterDigest) fail('INTEGRITY', '恢复计划不匹配');
-                const expectedChanges = [];
-                for (const type of ['records', 'local']) {
-                    const old = new Map(before[type].map(r => [r.key, r.value]));
-                    for (const r of after[type]) if (!old.has(r.key) || !same(old.get(r.key), r.value)) expectedChanges.push({ key: r.key, type, conflict: old.has(r.key) });
-                }
+                const expectedChanges = listChanges(before,after);
                 if (!same(expectedChanges, plan.changes) || await hash({ source: plan.archive.digest, target: plan.targetDigest, after: plan.afterDigest, changes: expectedChanges }) !== plan.planDigest) fail('INTEGRITY', '预检确认清单已变化');
                 if (!plan.changes.length) return { status: 'unchanged', counts: counts(after) };
                 const raw = new Map((await read(MAIN)).map(r => [r.key, r.value]));
+                for(const r of before.records)if(isMedia(r.key))raw.set(r.key,r.value);
                 const job = { id: env.crypto.randomUUID(), before, after, beforeDigest: plan.targetDigest, afterDigest: plan.afterDigest,
-                    writes: plan.changes.filter(c => c.type === 'records').map(c => after.records.find(r => r.key === c.key)),
+                    writes: plan.changes.filter(c => c.type === 'records').map(c => c.absent ? {key:c.key,absent:true} : after.records.find(r => r.key === c.key)),
                     writesLocal: plan.changes.filter(c => c.type === 'local').map(c => after.local.find(r => r.key === c.key)),
                     undo: plan.changes.filter(c => c.type === 'records').map(c => raw.has(c.key) ? { key: c.key, value: raw.get(c.key) } : { key: c.key, absent: true }),
                     undoLocal: plan.changes.filter(c => c.type === 'local').map(c => { const value = env.localStorage.getItem(c.key); return value === null ? { key: c.key, absent: true } : { key: c.key, value }; }) };

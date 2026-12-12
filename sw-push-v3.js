@@ -6,6 +6,10 @@ const validId = id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id);
 self.addEventListener('push', event => {
     event.waitUntil((async () => {
         let data; try { data = event.data?.json(); } catch (_) {}
+        if(data?.type==='chant' && validId(data.id)){
+            await self.registration.showNotification('Chant',{body:'你收到一条新消息',tag:'chant-'+data.id,data:{chant:data.id}});
+            return;
+        }
         const id = validId(data?.id) ? data.id : crypto.randomUUID();
         const url = new URL('push-test.html', self.registration.scope);
         url.searchParams.set('notice', id);
@@ -19,6 +23,21 @@ self.addEventListener('push', event => {
 });
 self.addEventListener('notificationclick', event => {
     event.waitUntil((async () => {
+        if(validId(event.notification.data?.chant)){
+            const url=new URL('index.html',self.registration.scope);
+            url.searchParams.set('chant',event.notification.data.chant);
+            event.notification.close();
+            const clients=await self.clients.matchAll?.({type:'window'})||[];
+            const screen=clients.find(c=>new URL(c.url).pathname===url.pathname);
+            if(screen){
+                screen.postMessage({chantLetter:event.notification.data.chant});
+                await screen.focus();
+            }else{
+                const opened=await self.clients.openWindow(url.href);
+                if(opened?.url&&opened.url!==url.href&&new URL(opened.url).origin===url.origin)await opened.navigate(url.href);
+            }
+            return;
+        }
         const id = validId(event.notification.data?.id) ? event.notification.data.id : '';
         const target = new URL('push-test.html', self.registration.scope);
         const key = crypto.randomUUID();
