@@ -93,12 +93,32 @@
         const crossed=sentDays.size>1;
         return {turnDay:anchor,days:[...days].filter(d=>!anchor||d<=anchor).sort(),crossed,unresolved,dayRuns:crossed?dayRuns:[]};
     }
+    function annotationTool(entry){
+        return tool('fry_journal_annotate','追加妈咪批注',
+            '仅用于当前讨论的 '+entry.day+' 这篇已保存的爹地手札。结合近期交流判断妈咪是否亲自写下要附在这篇的批注，邀请后直接给出的原话也算。只提交本轮用户实际批注的连续原文 quote，逐字保留标点和换行，不含旁白、指令。不能代写或润色，不用爹地工具代存。普通对话、让你写、引用、假设、取消、推迟、换题或不确定是哪篇都不保存。以回执为准。',
+            {quote:string},['quote']);
+    }
+    async function annotate(db,ctx,quote,entry,signal){
+        const current=()=>ctx.world==='main'&&!signal?.aborted&&ctx.current();
+        if(!current()||!ctx.source||typeof ctx.text!=='string'||!entry?.id||!Number.isSafeInteger(entry.rev))
+            throw Error('请先核对批注和原篇');
+        const start=typeof quote==='string'?ctx.text.indexOf(quote):-1;
+        if(start<0||!quote.trim()||ctx.text.lastIndexOf(quote)!==start)
+            throw Error('请从这条消息中选取一段完整、连续的原话');
+        const result=await J.write(db,{world:'main',owner:ctx.owner,by:'mom',guard:current,
+            request:JSON.stringify([ctx.source,'journal-mom']),
+            userExcerpt:{id:ctx.source,text:ctx.text,start,end:start+quote.length}},
+            {op:'annotate',id:entry.id,rev:entry.rev});
+        return {entry:result.id,status:result.repeated?'这条批注已经处理过，没有重复添加':'已追加妈咪批注'};
+    }
     function toolsFor(text,dates){
         const maintain=relevant(text)&&maintenanceAllowed(text);
         const fn=record.definition.function,p=fn.parameters;
         const properties=maintain ? {...p.properties} : {text:string,day:string,entry:string,rev:integer};
+        // New writing may carry proposed measurements, never authority to change stored values.
+        properties.measurement={type:'object',properties:{weight:{type:'number',description:'体重，克'},length:{type:'number',description:'尾长，厘米'}},additionalProperties:false};
         properties.action=maintain?p.properties.action:{type:'string',enum:['create','append']};
-        let description=fn.description;
+        let description=fn.description+' 测量记录也是手札正文。实际测量并约定记入时，用一次 create 或 append 保存完整纯文字记录，已知实测值可同时放入 measurement 供本人核对，不猜数字，不把预计值当实测。正文和数据分别以回执为准，待核对不等于已更新。';
         if(dates){
             if(dates.turnDay)description+=' 原消息本地日期 '+dates.turnDay+'。';
             if(dates.crossed || dates.unresolved || dates.days.length>1 || !dates.turnDay)description+=' 可核对的日期：'+(dates.days.join('、')||'无')+'。须根据剧情明确选 day；日期有歧义、未来或不在列表中时先问，不得改填今天。';
@@ -159,7 +179,7 @@
         if(call!==record.callName || typeof ctx.source!=='string'||!ctx.source)throw Error('手札操作来源无效');
         const op=args.action;
         if(op==='create'||op==='append'){
-            if(Object.keys(args).some(k=>!['action','day','text','entry','rev'].includes(k)) ||
+            if(Object.keys(args).some(k=>!['action','day','text','entry','rev','measurement'].includes(k)) ||
                 typeof args.text!=='string'||!args.text.trim()||/<[^>]+>/.test(args.text))
                 throw Error('只可提交爹地自己的纯文字留言');
             const request=textRequest(ctx.source);
@@ -180,8 +200,18 @@
                 (args.entry!==undefined && (typeof args.entry!=='string'||!args.entry||!Number.isSafeInteger(args.rev)||args.rev<1))))throw Error('请核对要补写的篇目及版本');
             const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,source:ctx.source,
                 request,turnDay:ctx.journalDates?ctx.journalDates.turnDay:ctx.today},{op,day,text:args.text,id:args.entry,rev:args.rev,explicitDay:args.day!==undefined});
-            return {status:result.repeated?'本轮已处理，未重复写入':'已写入成长手札',entry:result.id,repeated:result.repeated};
+            const saved={status:result.repeated?'本轮已处理，未重复写入':'已写入成长手札',entry:result.id,repeated:result.repeated};
+            if(args.measurement!==undefined && !result.repeated){
+                const m=args.measurement;
+                saved.status+='。测量数据尚未更新，需要本人核对';
+                if(m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length &&
+                   Object.keys(m).every(k=>J.metrics.includes(k))){
+                    try {J.validRules(m);saved.proposedMeasurement=m;} catch { /* Only the valid note was saved. */ }
+                }
+            }
+            return saved;
         }
+        if(args.measurement!==undefined)throw Error('测量建议只随新写或补写留言提交');
         if(!relevant(text)||!maintenanceAllowed(text))throw Error('当轮没有明确授权此项手札操作');
         const day=args.day??ctx.today;
         if(!J.date(day))throw Error('日期无效');
@@ -197,5 +227,5 @@
         const result=await J.write(db,{world:ctx.world,owner:ctx.owner,by:'dad',guard,request},a);
         return {status:result.repeated?'本轮已记录，未重复写入':'已写入成长手札',entry:result.id};
     }
-    root.FryChat={toolsFor,dateContext,groundedDay,pinTarget,tools:[find,record],execute};
+    root.FryChat={toolsFor,annotationTool,annotate,dateContext,groundedDay,pinTarget,tools:[find,record],execute};
 })(globalThis);

@@ -3,7 +3,9 @@
  const $=id=>document.getElementById(id),store=HaishenPushStore;
  let registration,config,backend,device,busy=false,connected=false;
  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
- const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+ // Keep the top-level installation and its permission-bearing registration on iOS.
+ const host=window.frameElement?.matches('dialog[data-chat-letters] > iframe.an-maintenance-frame')?window.parent:window;
+ const standalone=host.matchMedia('(display-mode: standalone)').matches||host.navigator.standalone===true;
  const capable=isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
  const status=m=>{$('status').textContent=m;};
  const keyBytes=s=>{const raw=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
@@ -76,9 +78,9 @@
   const savedBackend=await store.get('backend');if(savedBackend)$('worker-url').value=savedBackend;device=await store.get('device');backend=device?.backend||savedBackend;
   if(capable){
    const script=new URL('sw-push-v3.js',location.href),scope=new URL('./',location.href);
-   const current=await navigator.serviceWorker.getRegistration(scope.href);
+   const current=await host.navigator.serviceWorker.getRegistration(scope.href);
    if(current?.active&&current.active.scriptURL!==script.href)throw new Error('本路径已有其他 Service Worker；为避免覆盖，请先检查作用范围');
-   registration=await navigator.serviceWorker.register(script.href,{scope:scope.href,updateViaCache:'none'});
+   registration=await host.navigator.serviceWorker.register(script.href,{scope:scope.href,updateViaCache:'none'});
    const worker=registration.installing||registration.waiting;
    if(!registration.active&&worker)await new Promise((resolve,reject)=>{if(worker.state==='activated'){resolve();return;}const timer=setTimeout(()=>reject(new Error('Service Worker 激活超时，请刷新重试')),10000);worker.addEventListener('statechange',()=>{if(worker.state==='activated'){clearTimeout(timer);resolve();}if(worker.state==='redundant'){clearTimeout(timer);reject(new Error('Service Worker 安装失败'));}});});
   }

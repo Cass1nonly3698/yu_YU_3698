@@ -173,7 +173,7 @@ const app = createApp({
         AddCharacterModal,
         AppNavigation, WeatherMeter: window.ShoreWeatherMeter,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
-        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-5')),
+        FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-6')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
         CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=fry-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
@@ -3049,9 +3049,12 @@ const app = createApp({
         };
 
         const handleChatScroll = () => {
-            measureChatEnd();
             const container = chatContainer.value;
-            if (!container || hiddenChatMessageCount.value <= 0) return;
+            // A pending scroll can arrive after v-show hid the chat. Its zero offset
+            // is not a request to prepend history above the saved reading position.
+            if (currentView.value !== 'chat' || !container?.clientHeight) return;
+            measureChatEnd();
+            if (hiddenChatMessageCount.value <= 0) return;
             if (container.scrollTop > 160) {
                 isChatTopUnlockArmed = true;
                 return;
@@ -5391,6 +5394,15 @@ const app = createApp({
                         const journal={...turn,journalDates,current};
                         calendarTurn={...calendarTurn,journal};
                         const tools=FryChat.toolsFor(userQuery,journalDates).filter(t=>!recallTurn.journalWriteFinished || t.callName!=='fry_journal_write');
+                        if(!mailbox && !recallTurn.journalWriteFinished && !latestUserMessage.proactive){
+                            try {
+                                const entry=await currentAnnotationEntry(latestUserIndex,messages,recallTurn.journalOpened);
+                                if(entry && current()){
+                                    journal.annotation=entry;
+                                    tools.push(FryChat.annotationTool(entry));
+                                }
+                            } catch { /* A missing link must not interrupt chat or open write access. */ }
+                        }
                         requestTools=[...requestTools,...tools];
                     }
                 }
@@ -7430,7 +7442,19 @@ const app = createApp({
         function cardDraftAt(msg,index){
             return chatHistory.value[index-1]?.journalDrafts?.findLast(d=>d.owner===currentCharacter.value?.uuid && d.cardSource?.id===msg.id);
         }
-        const journalCardTag = /<(?:article|section|div|main|p|table|blockquote|body|ul|ol)\b/i;
+        // Presentation only. Any eligible mainline reply also has a manual action.
+        const journalInline = msg => msg?.role==='assistant' && (
+            journalCardPicker.value?.id===msg.id || /<[a-z][^>]*>/i.test(msg.content) ||
+            msg.toolCalls?.some(t=>t.callName==='fry_journal_write'||t.baseCallName==='fry_journal_write'));
+        function proposedMeasurement(msg) {
+            for(const t of msg.toolCalls||[]){
+                if(t.status!=='done' || (t.callName!=='fry_journal_write' && t.baseCallName!=='fry_journal_write'))continue;
+                try{
+                    const m=JSON.parse(t.resultText).results?.[0]?.proposedMeasurement;
+                    if(m){FryJournal.validRules(m);return m;}
+                }catch{ /* No usable suggestion; allow manual confirmation. */ }
+            }
+        }
         const journalForeign = m => m?.worldDiscussion || CoupleCalendarChat.offWorld(parseCot(String(m?.content || '')).main,storyBranches.value);
         if(globalThis.ChantLab?.enabled)ChantArchive.bind(async (ids,committed)=>{
             const ready=()=>startupChatReady.value && currentCharacter.value?.uuid===ChantLab.owner() &&
@@ -7457,24 +7481,63 @@ const app = createApp({
             if (!startupChatReady.value || storyBranchSwitching.value || isConversationBusy.value ||
                 activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID || !currentCharacter.value?.uuid ||
                 !msg?.id || history[index]!==msg || msg.role!=='assistant' || msg.proactive || msg.responseError ||
-                user?.role!=='user' || !user.id || user.proactive || msg.toolCalls?.some(t=>t.callName==='fry_journal_write') ||
-                !journalCardTag.test(msg.content) || journalForeign(user) || journalForeign(msg) ||
+                user?.role!=='user' || !user.id || user.proactive || typeof msg.content!=='string' ||
+                journalForeign(user) || journalForeign(msg) ||
                 journalForeign(history[index-2]) || localStorage.getItem('rp_hub_full_backup_pending_v1')) return null;
             return user;
         }
 
         // Parse only the source's static text in an inert template. Never attach card markup to a document.
-        function cardPlainText(content) {
+        function cardPlainText(content, legacy=false) {
             const raw=stripUiTemplateUpdateBlock(parseCot(content).main);
             const template=document.createElement('template');
             template.innerHTML=raw;
             const fragment=template.content;
+            if(!legacy)for(const frame of fragment.querySelectorAll('iframe[srcdoc]')){
+                const embedded=document.createElement('template');
+                embedded.innerHTML=frame.getAttribute('srcdoc');
+                frame.replaceWith(embedded.content);
+            }
             fragment.querySelectorAll('script,style,template,link,meta,head,title,iframe,object,embed,img,picture,video,audio,svg,math,canvas,noscript,form,button,input,textarea,[hidden],[aria-hidden="true"]').forEach(el=>el.remove());
             fragment.querySelectorAll('[style]').forEach(el=>{
                 if(el.style.display==='none'||['hidden','collapse'].includes(el.style.visibility))el.remove();
             });
             const selector='article,section,div,main,p,table,blockquote,ul,ol';
             const blocks=fragment.querySelectorAll(selector);
+            if(!legacy){
+                // A block boundary is one separator, not an extra break on each side.
+                // Empty paragraphs and explicit BRs each occupy a line; wrappers do not.
+                const lines=[];
+                let inline='';
+                const flush=()=>{if(inline){lines.push(inline);inline='';}};
+                const walk=node=>{
+                    const first=lines.length;
+                    for(const child of node.childNodes){
+                        if(child.nodeType===3){
+                            const value=child.data.replace(/\r\n?/g,'\n');
+                            if(!value.trim() && (value.includes('\n')||!inline))continue;
+                            inline+=value;
+                        }else if(child.nodeType===1){
+                            if(child.tagName==='BR'){lines.push(inline);inline='';continue;}
+                            if(child.matches(selector+',li,tr,h1,h2,h3,h4,h5,h6,header,footer,figure,figcaption,dt,dd,pre')){
+                                flush();walk(child);flush();
+                            }else {
+                                if(child.matches('td,th') && inline)inline+=' ';
+                                walk(child);
+                            }
+                        }
+                    }
+                    if(!inline && lines.length===first && node.matches?.('p,div,li,blockquote'))lines.push('');
+                };
+                // Do not depend on a particular card tag. Keep non-card narration
+                // outside distinct HTML cards out of the default selection.
+                const root=fragment.childElementCount===1 && fragment.firstElementChild;
+                if(root && root.matches('article,section,main,div,table,blockquote,ul,ol'))walk(root);
+                else walk(fragment);
+                flush();
+                return lines.join('\n').trim();
+            }
+            // Unfinished drafts from older builds use offsets in the former representation.
             const pieces=[];
             for(const el of blocks){
                 if(el.parentElement?.closest(selector))continue;
@@ -7488,12 +7551,34 @@ const app = createApp({
             return pieces.join('\n\n');
         }
 
+        // Compare only for provenance. Keep the exact edited line breaks in the note.
+        // Never join two text lines or permit a missing sentence in the source range.
+        const blankLines=/\n(?:[ \t\u00a0\u3000]*\n)+/g;
+        const compactLines=text=>text.replace(blankLines,'\n');
+        function journalSourceRange(original,{excerpt,start,end}) {
+            if(start>=0 && end>start && compactLines(original.slice(start,end))===compactLines(excerpt))
+                return {start,end};
+            const exact=original.indexOf(excerpt);
+            if(exact>=0)return {start:exact,end:exact+excerpt.length};
+            // Pasting a section or shortening the selection may have lost the original offsets.
+            const target=compactLines(excerpt), at=compactLines(original).indexOf(target);
+            if(at<0)return null;
+            let left=at,right=at+target.length;
+            for(const gap of original.matchAll(blankLines)){
+                if(gap.index>=right)break;
+                if(gap.index<left)left+=gap[0].length-1;
+                right+=gap[0].length-1;
+            }
+            return {start:left,end:right};
+        }
+
         async function openJournalCard(msg,index) {
             const user=cardPair(msg,index);
-            if(!user)return;
+            if(!user){showToast('这里只能补存原主线里完整的回复。','info');return;}
+            if(journalCardPicker.value?.saving)return;
             const owner=currentCharacter.value.uuid, html=msg.content, text=user.content;
-            const plain=cardPlainText(html);
-            if(!plain){showToast('这张卡片没有可选取的静态文字','info');return;}
+            const plain=cardPlainText(html),suggestion=proposedMeasurement(msg);
+            if(!plain && !suggestion){showToast('这条回复里没有可核对的文字。','info');return;}
             const first=Math.max(0,index-16);
             const rows=chatHistory.value.slice(first,index).map((m,i)=>({role:m.role,content:parseCot(String(m.content||'')).main,_sourceIndexes:[first+i]}));
             const dates=FryChat.dateContext(chatHistory.value,index-1,journalForeign,rows);
@@ -7501,12 +7586,70 @@ const app = createApp({
             const today=calendarClock().display.localMinute.slice(0,10);
             const latestDay=[today,msg.shellSentAt?.localMinute?.slice(0,10),msg.realTimeDisplay?.localMinute?.slice(0,10)].filter(FryJournal.date).sort()[0];
             try {
-                const [assistantHash,userHash]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
+                const [assistantHash,userHash,data]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text),FryJournal.read(getMainDb())]);
+                const book=FryJournal.bookFor(data,owner)||FryJournal.newBook(owner);
+                const source=String(user.id);
+                const receipt=FryJournal.receiptFor(book,source,JSON.stringify([source,'journal-text']));
+                const entry=book.entries.find(e=>e.id===receipt?.entry);
+                const prior=book.receipts.find(r=>r.request===JSON.stringify([source,'state','','']));
+                const anchored=entry?.day || prior?.measurementDay;
+                if(anchored && !days.includes(anchored))days.push(anchored);
                 if(cardPair(msg,index)!==user || currentCharacter.value.uuid!==owner || msg.content!==html || user.content!==text)
                     throw Error('原对话已变化，请重新打开卡片核对');
                 journalCardPicker.value={id:msg.id,userId:String(user.id),owner,assistantHash,userHash,plain,dates,days,latestDay,
-                    day:days.length===1 ? days[0] : '',action:'create',start:-1,end:-1,excerpt:'',feedback:'',saving:false};
+                    day:anchored||(days.length===1 ? days[0] : ''),action:'create',start:-1,end:-1,excerpt:'',feedback:'',saving:false,
+                    weight:suggestion?.weight??'',length:suggestion?.length??'',proposed:!!suggestion,
+                    measured:!!prior,revision:book.revision,entry:entry?.id,rev:entry?.rev,anchored:!!anchored,
+                    noted:!!entry && !receipt.undone};
             } catch(e){showToast(e.message || '暂时无法核对卡片原文，请重新打开','warning');}
+        }
+
+        async function saveCardMeasurement(msg,index) {
+            const picker=journalCardPicker.value,user=cardPair(msg,index);
+            if(!picker || picker.saving || picker.measured || journalRecoveryBusy.value)return;
+            picker.saving=true;
+            try {
+                const {day,owner,userId}=picker;
+                if(!user || picker.id!==msg.id || userId!==String(user.id) ||
+                    chatHistory.value.filter(m=>m.role==='user'&&String(m.id)===userId).length!==1)
+                    throw Error('无法核对原对话，请重新打开。');
+                if(!FryJournal.date(day)||day>picker.latestDay||(picker.days.length&&!picker.days.includes(day)))
+                    throw Error('请先核对测量当天的日期。');
+                const html=msg.content,text=user.content;
+                const guard=()=>journalCardPicker.value===picker && cardPair(msg,index)===user &&
+                    owner===currentCharacter.value?.uuid && msg.content===html && user.content===text && picker.day===day;
+                const patch={};
+                for(const k of FryJournal.metrics){
+                    const raw=String(picker[k]).trim();
+                    if(!raw)continue;
+                    if(!/^\d+(?:\.\d+)?$/.test(raw))throw Error('请填写实测数字，没量的项目留空。');
+                    patch[k]=Number(raw);
+                }
+                if(!Object.keys(patch).length)throw Error('请先填写体重或尾长。');
+                FryJournal.validRules(patch);
+                const [a,u]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
+                if(!guard()||a!==picker.assistantHash||u!==picker.userHash)
+                    throw Error('原消息已变化，请重新打开核对。');
+                const result=await FryJournal.write(getMainDb(),{world:'main',owner,by:'mom',guard,
+                    request:JSON.stringify([userId,'state','',''])},{op:'confirm-measurement',turn:userId,day,
+                    id:picker.entry,rev:picker.rev,revision:picker.revision,patch});
+                picker.measured=true;picker.anchored=true;
+                picker.feedback=result.repeated?'本轮测量已记过，没有重复保存。':
+                    picker.noted?'正文和测量都已保存。':'测量已保存，正文还没有补存。';
+            } catch(e){picker.feedback=e.message||'测量没能保存，请重新核对。';}
+            finally{picker.saving=false;}
+        }
+
+        async function openJournalCardAfterSave(msg,index,picker) {
+            const data=await FryJournal.read(getMainDb());
+            if(journalCardPicker.value!==picker || !cardPair(msg,index))return;
+            const book=FryJournal.bookFor(data,picker.owner);
+            const receipt=FryJournal.receiptFor(book,picker.userId,JSON.stringify([picker.userId,'journal-text']));
+            const entry=book?.entries.find(e=>e.id===receipt?.entry);
+            if(entry){
+                Object.assign(picker,{revision:book.revision,entry:entry.id,rev:entry.rev,day:entry.day,
+                    anchored:true,noted:true,feedback:'正文已记录，测量还需要核对。'});
+            }
         }
 
         async function saveJournalSelection(msg,index) {
@@ -7529,19 +7672,23 @@ const app = createApp({
                 const [a,u]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
                 if(!stillCurrent() || a!==picker.assistantHash || u!==picker.userHash)throw Error('原消息已变化，请重新选取');
                 const original=cardPlainText(html);
-                const start=picker.start>=0 && original.startsWith(excerpt,picker.start)?picker.start:original.indexOf(excerpt);
-                if(start<0)throw Error('待补存文字须是原卡片中的连续原文。可重新选段，或直接粘贴原句。');
-                const args={action,day,text:excerpt}, end=start+excerpt.length;
+                const range=journalSourceRange(original,picker);
+                if(!range)throw Error('请保留原卡片里连续的文字。可以调整空行，或重新选一段原文。');
+                const args={action,day,text:excerpt};
                 // Only a human recovering an undated card can explicitly provide this date.
                 const journalDates=picker.days.length ? picker.dates : {...picker.dates,days:[day]};
                 const ctx={world:'main',owner:picker.owner,source:picker.userId,today:picker.dates.turnDay,
                     journalDates,text,current:stillCurrent};
                 FryChat.groundedDay(ctx,args);
-                const cardSource={id:msg.id,fingerprint:a,start,end};
+                const cardSource={id:msg.id,fingerprint:a,layout:2,...range};
                 const draft=await keepJournalDraft(ctx,args,'原稿已保留，尚未写入手札',action==='append',false,cardSource,user);
                 if(!draft || !stillCurrent())throw Error('原对话已变化，请核对原稿后再试');
                 await retryJournalDraft(user,draft);
-                if(journalCardPicker.value===picker)journalCardPicker.value=null;
+                if(journalCardPicker.value===picker){
+                    if(draft.status && !picker.measured && (String(picker.weight).trim() || String(picker.length).trim())){
+                        await openJournalCardAfterSave(msg,index,picker);
+                    }else journalCardPicker.value=null;
+                }
             } catch(e){
                 picker.feedback=e.message || '补存失败，待补存原文仍在';
                 if(!cardPair(msg,index))showToast(picker.feedback,'warning');
@@ -7569,7 +7716,98 @@ const app = createApp({
             return retained;
         }
 
+        // Only a visible mainline exchange with a real receipt (or a precise lookup
+        // in this same tool turn) can nominate an entry. Never infer it from a date.
+        async function currentAnnotationEntry(index,messages,lookup) {
+            const seen=new Set(messages.filter(m=>!m._classicMemory && ['user','assistant'].includes(m.role))
+                .flatMap(m=>m._sourceIndexes||[]));
+            const sources=[];
+            for(let i=index-1;i>=Math.max(1,index-16);i--){
+                const m=chatHistory.value[i];
+                if(journalForeign(m))break;
+                if(m?.role!=='assistant'||m.proactive||m.responseError||!seen.has(i))continue;
+                const u=chatHistory.value[i-1];
+                if(u?.role!=='user'||!u.id||u.proactive||journalForeign(u))break;
+                const linked=m.toolCalls?.some(c=>c.status==='done' && [c.callName,c.baseCallName].some(n=>n==='fry_journal_write'||n==='fry_journal_annotate')) ||
+                    u.journalDrafts?.some(d=>d.status&&d.owner===currentCharacter.value?.uuid);
+                if(linked)sources.push({id:String(u.id),direct:i===index-1});
+                else if(journalInline(m)||u.journalDrafts?.length)break; // Never fall back past an unsaved card.
+            }
+            if(!lookup && !sources.length)return null;
+            const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),currentCharacter.value.uuid);
+            if(!book)return null;
+            const entries=new Map();
+            const target=id=>book.entries.find(e=>e.id===id && e.notes.some(n=>n.by==='dad'));
+            if(lookup){
+                const entry=target(lookup.id);
+                return entry?.rev===lookup.rev?entry:null;
+            }
+            for(const source of sources){
+                const r=FryJournal.receiptFor(book,source.id,JSON.stringify([source.id,'journal-text'])) ||
+                    book.receipts.find(r=>r.request===JSON.stringify([source.id,'journal-mom']));
+                const e=r&&!r.undone&&target(r.entry);
+                if(!e || !e.notes.some(n=>n.id===(r.annotationNote||r.note)))return null;
+                if(source.direct)return e;
+                entries.set(e.id,e);
+            }
+            return entries.size===1?entries.values().next().value:null;
+        }
+
+        const momPicker=ref(null);
+        function momSource(msg,index,owner) {
+            return startupChatReady.value&&!storyBranchSwitching.value&&!isConversationBusy.value&&
+                activeStoryBranchId.value==='main'&&owner&&currentCharacter.value?.uuid===owner&&
+                chatHistory.value[index]===msg&&msg.role==='user'&&msg.id&&!msg.proactive&&
+                typeof msg.content==='string'&&msg.content.trim()&&!journalForeign(msg)&&!journalForeign(chatHistory.value[index-1])&&
+                chatHistory.value.filter(r=>r.role==='user'&&String(r.id)===String(msg.id)).length===1&&
+                !localStorage.getItem('rp_hub_full_backup_pending_v1');
+        }
+        async function openMomNote(msg,index) {
+            const owner=currentCharacter.value?.uuid,text=msg.content;
+            if(momPicker.value?.saving)return;
+            try{
+                if(!momSource(msg,index,owner))throw Error('请从原主线选择自己的消息。');
+                const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),owner);
+                if(!momSource(msg,index,owner)||msg.content!==text)return;
+                const entries=(book?.entries||[]).filter(e=>e.notes.some(n=>n.by==='dad'))
+                    .sort((a,b)=>b.day.localeCompare(a.day)||b.at-a.at)
+                    .map(e=>({id:e.id,rev:e.rev,label:e.day+' · '+e.notes.find(n=>n.by==='dad').text.slice(0,24)}));
+                if(!entries.length)throw Error('请先保存爹地的原篇，再来添加批注。');
+                momPicker.value={id:msg.id,owner,text,quote:text,entries,entry:'',feedback:'',saving:false};
+            }catch(e){showToast(e.message||'暂时无法打开手札，请稍后再试。','warning');}
+        }
+        function selectMomNote(el){
+            const p=momPicker.value;
+            if(p&&!p.saving&&el.selectionEnd>el.selectionStart)p.quote=el.value.slice(el.selectionStart,el.selectionEnd);
+        }
+        async function saveMomNote(msg,index){
+            const p=momPicker.value;
+            if(!p||p.saving)return;
+            p.saving=true;
+            try {
+                const entry=p.entries.find(e=>e.id===p.entry);
+                if(!entry)throw Error('请先选择爹地的那篇手札。');
+                const current=()=>momPicker.value===p&&msg.id===p.id&&msg.content===p.text&&momSource(msg,index,p.owner);
+                const result=await FryChat.annotate(getMainDb(),{world:'main',owner:p.owner,text:p.text,source:String(p.id),current},p.quote,entry);
+                p.feedback=result.status;p.saved=true;
+            }catch(e){p.feedback=e.message||'没有保存，请核对原篇后再试。';}
+            finally{p.saving=false;}
+        }
+
         async function runJournalTool(ctx, name, args, signal, turn) {
+            if(name==='fry_journal_find'){
+                const result=await FryChat.execute(getMainDb(),ctx,name,args,signal);
+                if(args.entry&&result.entry===args.entry)turn.journalOpened={id:result.entry,rev:result.rev};
+                return result;
+            }
+            if(name==='fry_journal_annotate'){
+                if(turn.journalWriteFinished||!ctx?.annotation||Object.keys(args).some(k=>k!=='quote'))
+                    throw Error('请核对批注对应的手札');
+                turn.journalWriteFinished=true;
+                if(chatHistory.value.filter(m=>m.role==='user'&&String(m.id)===ctx.source).length!==1)
+                    throw Error('批注来源不唯一');
+                return FryChat.annotate(getMainDb(),ctx,args.quote,ctx.annotation,signal);
+            }
             if (name !== 'fry_journal_write' || !['create','append'].includes(args.action))
                 return FryChat.execute(getMainDb(),ctx,name,args,signal);
             if (signal.aborted || !ctx?.current()) throw Error('主线会话已变化');
@@ -7614,9 +7852,13 @@ const app = createApp({
             try {
                 if (!current() || await sourceFingerprint(text) !== draft.fingerprint || !current())
                     throw Error('原消息或主线已变化。可展开并复制留言原稿。');
-                if (cardSource && (await sourceFingerprint(original)!==cardSource.fingerprint ||
-                    cardPlainText(original).slice(cardSource.start,cardSource.end)!==draft.args.text || !current()))
-                    throw Error('原卡片已变化。已选原稿仍可复制。');
+                if (cardSource) {
+                    const legacy=cardSource.layout!==2;
+                    const selected=cardPlainText(original,legacy).slice(cardSource.start,cardSource.end);
+                    const matches=legacy ? selected===draft.args.text : compactLines(selected)===compactLines(draft.args.text);
+                    if(!matches || await sourceFingerprint(original)!==cardSource.fingerprint || !current())
+                        throw Error('原卡片已变化。已选原稿仍可复制。');
+                }
                 const ctx = {world:STORY_BRANCH_MAIN_ID, owner:draft.owner, source:draft.source, text,
                     today:draft.today, journalDates:draft.journalDates, current};
                 let args = {...draft.args,...draft.choice};
@@ -7912,6 +8154,11 @@ const app = createApp({
                     try {
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
+                        if (['fry_journal_write','fry_journal_annotate'].includes(call.function.name) &&
+                            response.toolCalls.some(c=>c.function.name==='fry_journal_annotate') &&
+                            (response.toolCalls.filter(c=>['fry_journal_write','fry_journal_annotate'].includes(c.function.name)).length!==1 ||
+                             ['length','content_filter'].includes(response.finishReason)))
+                            throw Error('请只核对本轮一条完整的妈咪批注');
                         if (toolCall.tool?.callName === 'fry_journal_write' &&
                             (toolCall.error || ['length','content_filter'].includes(response.finishReason))) {
                             const reason = toolCall.error || '书写请求不完整，本轮未写入';
@@ -10095,6 +10342,50 @@ const app = createApp({
             }
         });
         const dialogueReviewOpen = ref(false);
+        const oldStats=ref(''), oldStatsStatus=ref('');
+        let oldStatsGeneration=0;
+        function closeOldStats(){
+            oldStatsGeneration++;
+            document.getElementById('old-summary-stats')?.close();
+            oldStats.value='';oldStatsStatus.value='';
+        }
+        watch([currentView,activeStoryBranchId,storyBranchSwitching,switchingCharacterIndex,()=>currentCharacter.value?.uuid],closeOldStats);
+        async function openOldStats(){
+            const dlg=document.getElementById('old-summary-stats'),owner=currentCharacter.value?.uuid;
+            if(!dlg||dlg.open||currentView.value!=='memory'||activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID)return;
+            const gen=++oldStatsGeneration;
+            const ready=()=>owner&&currentCharacter.value?.uuid===owner&&owner===getCurrentStoryBranchScopeId()
+                &&activeStoryBranchId.value===STORY_BRANCH_MAIN_ID&&currentView.value==='memory'
+                &&switchingCharacterIndex.value===-1&&!storyBranchSwitching.value&&_classicMemoriesLoaded
+                &&!isConversationBusy.value&&!isClassicBatchExtracting.value&&!localStorage.getItem('rp_hub_full_backup_pending_v1');
+            dialogueReviewOpen.value=false;
+            oldStats.value='';oldStatsStatus.value='正在本机核对…';
+            dlg.showModal();
+            try{
+                if(ready()){
+                    // Runtime normalization can omit old compressed groups. Read just the stored
+                    // main summary bucket, never the chat bucket or a legacy fallback namespace.
+                    const memories=await new Promise((resolve,reject)=>{
+                        const tx=getMainDb().transaction('store','readonly');
+                        const q=tx.objectStore('store').get('rp_hub_classic_memories_'+owner);
+                        tx.oncomplete=()=>resolve(q.result);
+                        tx.onabort=tx.onerror=()=>reject(new Error('read'));
+                    });
+                    if(gen!==oldStatsGeneration||!dlg.open)return;
+                    if(ready())oldStats.value=window.RPHubDialogueMemoryPreview?.statistics?.({
+                        owner,scope:getCurrentStoryBranchScopeId(),branch:activeStoryBranchId.value,
+                        memories,canIndex:canIndexMainlineSummary,current:hasCurrentSummaryEmbedding
+                    })||'';
+                }
+            }catch{ /* No content or request logging. */ }
+            if(gen===oldStatsGeneration)oldStatsStatus.value=oldStats.value?'':'暂时读不到这条主线的摘要，请等主线空闲再试。';
+        }
+        async function copyOldStats(){
+            const text=oldStats.value;
+            if(!text)return;
+            try{await navigator.clipboard.writeText(text);if(oldStats.value===text)oldStatsStatus.value='统计结果已复制。';}
+            catch{if(oldStats.value===text)oldStatsStatus.value='请长按上方的统计结果，选中后复制。';}
+        }
         watch([currentView, activeStoryBranchId, () => currentCharacter.value?.uuid], () => { dialogueReviewOpen.value = false; });
         const dialogueReview = computed(() => {
             if (!dialogueReviewOpen.value || currentView.value !== 'memory' || switchingCharacterIndex.value !== -1
@@ -10550,9 +10841,66 @@ const app = createApp({
             try{await saveGeneralSettingsNow();}catch(_){if(Vue.toRaw(settings.residenceNavPosition)===point)settings.residenceNavPosition=previous;showToast('导航位置未能保存，请稍后重试','warning');}
         };
         const leaveForResidenceBackup = async () => { if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}const token=residenceNavigation.prepareReturn();if(!token){if(userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入完整备份将离开当前页面。是否继续？',()=>openFullLocalBackup());showToast('返回位置未能保存，将使用原完整备份入口','warning');return openFullLocalBackup();}await openFullLocalBackup(token); };
+        // The fish opens the same independent push document as Settings, but keeps
+        // the conversation (and its live DB/backup gate) mounted underneath.
+        const openChatLetters = () => {
+            if (document.querySelector('dialog[data-chat-letters]')) return true;
+            const dialog = document.createElement('dialog');
+            if (!dialog.showModal) return false;
+            const frame = document.createElement('iframe');
+            const back = document.createElement('button');
+            const originFocus = document.activeElement;
+            const url = new URL('push-test.html?entry=maintenance', location.href);
+            dialog.dataset.chatLetters = '';
+            dialog.setAttribute('aria-label', '海神来信');
+            dialog.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;width:100%;height:100%;max-width:none;max-height:none;overflow:hidden;background:#f4f8fc';
+            back.type = 'button';
+            back.textContent = '← 返回聊天';
+            back.style.cssText = 'padding:calc(16px + env(safe-area-inset-top)) 20px 16px;color:#1c5872;font-size:14px';
+            frame.className = 'an-maintenance-frame';
+            frame.title = '海神来信';
+            frame.style.cssText = 'width:100%;height:100%;display:block;border:0;visibility:hidden';
+            const marker = crypto.randomUUID();
+            const close = () => {
+                if (!dialog.isConnected) return;
+                window.removeEventListener('popstate', close);
+                dialog.close();
+                dialog.remove();
+                if (history.state?.chatLetters === marker) history.back();
+                originFocus?.focus?.({preventScroll:true});
+            };
+            back.onclick = close;
+            dialog.oncancel = e => { e.preventDefault(); close(); };
+            frame.onload = () => {
+                if (!dialog.isConnected) return;
+                const doc = frame.contentDocument;
+                const link = doc?.URL === url.href && doc.querySelector('nav a[href]');
+                if (!link) {
+                    close();
+                    showToast('来信暂时打不开，请联网后再试。', 'warning');
+                    return;
+                }
+                link.textContent = back.textContent;
+                link.addEventListener('click', e => { e.preventDefault(); close(); });
+                doc.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+                back.remove();
+                frame.style.visibility = 'visible';
+                link.focus({preventScroll:true});
+            };
+            frame.src = url.href;
+            dialog.append(back, frame);
+            document.body.append(dialog);
+            try { dialog.showModal(); } catch (_) { dialog.remove(); return false; }
+            try {
+                history.pushState({...history.state, chatLetters:marker}, '');
+                window.addEventListener('popstate', close);
+            } catch (_) { /* The visible return link also works without History access. */ }
+            return true;
+        };
         const leaveForResidenceMaintenance = async () => {
             if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}
             if(isConversationBusy.value || isClassicBatchExtracting.value){showToast('请先结束聊天生成与记忆任务，再进入通信维护','warning');return;}
+            if(currentView.value==='chat' && openChatLetters())return;
             try{if(!await saveData()){showToast('当前资料未能保存，已保留当前页面','error');return;}await flushPendingChatHistorySave();}catch(_){showToast('保存核对失败，已保留当前页面','error');return;}
             const token=residenceNavigation.prepareReturn(),open=()=>{const url=new URL('push-test.html',location.href);if(token)url.searchParams.set('an-return',token);url.searchParams.set('entry','maintenance');location.assign(url.href);};
             if(!token&&userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入通信维护将离开当前页面。是否继续？',open);
@@ -10560,7 +10908,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,journalCardPicker,cardPair,cardDraftAt,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,momPicker,openMomNote,selectMomNote,saveMomNote,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
@@ -10615,7 +10963,7 @@ const app = createApp({
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             quotaValue, quotaLoading, quotaError,
             // Memory System Exports
-            dialogueReviewOpen, dialogueReview,
+            dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, openOldStats, closeOldStats, copyOldStats,
             classicMemoryPage, classicMemoryPageCount, memorySettings, retryingClassicMemoryId, retryClassicMemory,
             isActiveBatchExtracting: isClassicBatchExtracting,
             showMemoryBackfillModal, memoryBackfillProgress,
