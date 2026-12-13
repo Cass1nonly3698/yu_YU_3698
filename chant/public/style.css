@@ -91,3 +91,22 @@
 #removeMenu button{display:block;width:100%;min-height:49px;border-top:1px solid #eae5e0;color:#a65374;background:white;font-size:16px}
 #removeMenu #removeCancel{margin-top:7px;color:#484541}
 #removeMenu button:active{background:#f5e3e9}
+
+.photo-field{position:relative;cursor:pointer;gap:12px}
+.field.photo-field input[type=file]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.photo-field:has(input:focus-visible){outline:2px solid var(--action);outline-offset:2px}
+.photo-label{font-size:14px;color:var(--action-ink)}
+.profile-picture{display:block;margin-left:auto;width:42px;height:42px;border-radius:7px;background:var(--line) center/cover no-repeat}
+.profile-picture.preview-selfAvatar{background-image:var(--selfAvatar,url('../../assets/fry/crayon/red-fish.png'))}
+.profile-picture.preview-qiAvatar{background-image:var(--qiAvatar,url('../../assets/fry/crayon/blue-fish.png'))}
+.profile-picture.preview-cover,.profile-picture.preview-wallpaper{width:68px;height:42px;min-height:0;max-height:42px}
+.profile-picture.preview-cover{background-image:var(--cover,url('../../assets/images/cottage/balcony-dusk-v2.png'))}
+.profile-picture.preview-wallpaper{background-image:var(--wallpaper,none)}
+#modelChoice{font:inherit;font-size:15px;max-width:68%;border:0;border-radius:8px;padding:9px 6px;background:var(--action-bg);color:var(--action-ink)}
+#chooseModel:disabled{opacity:.55}
+.moment-foot:has(.fill-comments){flex-wrap:wrap}
+.moment-foot .fill-comments{white-space:nowrap}
+
+:root[style*="--cover"] .my-profile-cover{display:block;width:100%;height:clamp(170px,49vw,265px);background:var(--cover) center/cover no-repeat}
+
+.budgetPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.budgetPair input{min-width:0;width:100%;font-size:16px;box-sizing:border-box}

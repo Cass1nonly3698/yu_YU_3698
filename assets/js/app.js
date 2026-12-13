@@ -1639,6 +1639,7 @@ const app = createApp({
                             await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false });
                             if(globalThis.ChantLab?.enabled&&storyScopeId===ChantLab.owner())
                                 await ChantArchive.afterCommit(historyToSave).catch(()=>{});
+                            try{globalThis.ChantConnection?.afterSave?.(storyScopeId)}catch{}
                             return true;
                         } catch (error) {
                             lastError = error;
@@ -5123,7 +5124,7 @@ const app = createApp({
             let mailboxBody;
             let wasCancelled = false;
             let toolResponse = null;
-            let archiveOffered=false,archiveQuotes=null;
+            let archiveOffered=false,archiveQuotes=null,lifeTicket;
             const requestToolUis = new Map();
             const requestSignal = abortController.value.signal;
 
@@ -5319,6 +5320,9 @@ const app = createApp({
 
                 if (!proactive && !mailbox && !worldDiscussion && requestBranch===STORY_BRANCH_MAIN_ID &&
                     globalThis.ChantLab?.enabled && sameScope() && latestUserMessage && !journalForeign(latestUserMessage)) {
+                    if(generationCharacterId===ChantLab.owner()&&!recallTurn.reference){
+                        try{lifeTicket=globalThis.ChantConnection?.consent?.()}catch{}
+                    }
                     archiveOffered=generationCharacterId===ChantLab.owner() && !activeToolDepth && !continuingAssistantMessage &&
                         !recallTurn.reference && !localStorage.getItem('rp_hub_full_backup_pending_v1') &&
                         !(requestTools.length && getActiveToolAggressiveness()==='force');
@@ -5782,6 +5786,12 @@ const app = createApp({
                 } else {
                     collapseActiveNativeReasoning();
                     const saved=await saveChatHistoryNow(generationScope, generationHistory);
+                    if(saved && lifeTicket && !worldDiscussion && sameScope() && !generationFailed && !wasCancelled &&
+                       !requestSignal.aborted && !toolResponse && !archiveQuotes?.length && assistantMessage?.id){
+                        try{
+                            if(!journalForeign(assistantMessage))globalThis.ChantConnection?.completed?.(lifeTicket,latestUserMessage.id,assistantMessage.id,!!(memorySettings.enabled&&memorySettings.classicModel));
+                        }catch{}
+                    }
                     if(saved && archiveQuotes && sameScope() && !generationFailed && !wasCancelled && !requestSignal.aborted && !toolResponse && assistantMessage?.id){
                         try{await ChantArchive.save(latestUserMessage.id,assistantMessage.id,archiveQuotes)}
                         catch{showToast('微信选段没有存好，可以在对应的 Chant 聊天里补存原文。','warning')}
@@ -6274,11 +6284,16 @@ const app = createApp({
                 if (turnInfo.userContent) requestMessages.push({ role: 'user', content: `${marker}\n${turnInfo.userContent}` });
                 requestMessages.push({ role: 'assistant', content: `${marker}\n${turnInfo.assistantContent}` });
             });
+            const life=globalThis.ChantConnection?.forTurn?.(job);
             requestMessages.push({
                 role: 'user',
-                content: BUILTIN_PROMPTS.buildClassicSummaryFinalInstruction(job.turn)
+                content: BUILTIN_PROMPTS.buildClassicSummaryFinalInstruction(job.turn)+(life?.prompt||'')
             });
-            return requestClassicMemoryCompletion(requestMessages, signal);
+            const summary=await requestClassicMemoryCompletion(requestMessages, signal);
+            if(!life||signal?.aborted)return summary;
+            const plain=life.finish(summary);
+            if(!plain)throw new Error('副模型没有返回有效总结');
+            return plain;
         };
 
         const discussionMemoryFields = job => job.worldDiscussion ? {

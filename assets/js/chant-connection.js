@@ -116,22 +116,108 @@ window.ChantConnection=(()=>{
     }
     return main()?result.slice(0,16):[];
   }
-  async function sync(){
+  // This queue is scoped to the local character. Raw turns and revision hashes never
+  // leave the device. Only an acknowledged consent epoch can create a new item.
+  const lifetime=72*3600000, pending=new Map();
+  const lifeKey=()=>name+':life-v1:'+owner();
+  const usable=g=>g?.incoming&&!g.paused&&g.generation;
+  let work=Promise.resolve();
+  function queue(fn){
+    work=work.then(fn).catch(()=>{});
+    return work;
+  }
+  function consent(){
+    if(!main()||!owner()||document.hidden)return null;
+    const ticket={};
+    api('/chant-api/sharing').then(g=>{if(usable(g))ticket.epoch=g.generation}).catch(()=>{});
+    return ticket;
+  }
+  function safe(m){
+    return m?.id&&typeof m.content==='string'&&m.content.trim()&&!m.proactive&&!m.responseError&&
+      !m.worldDiscussion&&!m.worldRecallSources?.length&&!m.hidden&&!m.deleted&&!m.secret&&!m.confidential&&
+      !m.private&&!m.isPrivate&&!m.noSync&&!m.sensitive&&!m.imageAttachments?.length&&(!m.branchId||m.branchId==='main');
+  }
+  function pairSpec(rows,u,a){
+    const i=rows.findIndex(m=>m?.id===u),x=rows[i],y=rows[i+1];
+    if(i>=0&&x.role==='user'&&y?.id===a&&y.role==='assistant'&&safe(x)&&safe(y))
+      return JSON.stringify([x.content,y.content]);
+  }
+  function readLocal(){
+    try{const data=JSON.parse(localStorage.getItem(lifeKey()));if(Array.isArray(data))return data}catch{}
+    return [];
+  }
+  function completed(ticket,u,a,withSummary=false){
+    const spec=ticket?.epoch&&pairSpec(main()?.chatHistory||[],u,a);
+    if(!spec||document.hidden)return;
+    const rec={u,a,id:crypto.randomUUID(),epoch:ticket.epoch,at:Date.now(),topic:'daily',state:'unknown'};
+    if(withSummary){
+      pending.set(a,rec);
+      if(pending.size>8)pending.delete(pending.keys().next().value);
+    }
+    queue(async()=>{
+      rec.rev=await digest(spec);
+      if(!withSummary)await transmit(rec);
+    });
+  }
+  function forTurn(job){
+    const a=job.sourceAssistantIds?.[0],rec=pending.get(a);
+    if(!rec||job.sourceAssistantIds.length!==1||job.sourceUserIds?.length!==1||job.sourceUserIds[0]!==rec.u||
+       job.worldDiscussion||!main()||job.characterId!==owner()||Date.now()-rec.at>=lifetime)return;
+    pending.delete(a);
+    return {prompt:'\n在正常总结之后另起一行写 [CHANT:主题:状态]，只看本轮两人已知、已发生、可分享的日常。主题从 daily（日常交流）、meal（饮食）、walk（散步）、home（居家）、work（工作）、trip（出行）、care（互相关心）、rest（休息）中选一个英文代号。状态仅在结尾明确时选 resting（正在睡觉或休息）、together（此刻在一起）、apart（明确分开），否则 unknown。勿将计划当成现状。任何保密、第三方隐私、假设、转述、其他世界或不宜分享的内容一律写 [CHANT:omit:unknown]。不写额外细节。',finish(summary){
+      const match=summary.match(/(?:^|\n)\s*\[CHANT:(daily|meal|walk|home|work|trip|care|rest|omit):(resting|together|apart|unknown)\]\s*$/);
+      const plain=summary.replace(/(?:^|\n)\s*\[CHANT:[^\n]*\s*$/,'').trim();
+      if(plain&&main()&&job.characterId===owner()&&match?.[1]!=='omit'){
+        const [,topic,state]=match||['','daily','unknown'];
+        queue(()=>transmit({...rec,topic,state}));
+      }
+      return plain;
+    }};
+  }
+  async function transmit(fresh){
     if(!main()||document.hidden||!owner())return;
-    const grant=await api('/chant-api/sharing');
-    if(!grant.incoming||grant.paused)return;
+    const key=lifeKey(), grant=await api('/chant-api/sharing');
+    if(!grant.incoming){localStorage.removeItem(key);pending.clear();return}
+    if(!usable(grant)||!main()||key!==lifeKey())return;
     const access=await session(),app=main();
-    if(!app)return;
+    if(!app||key!==lifeKey())return;
     const items=[];
     for(const g of access.grants.filter(g=>g.kind==='life'&&g.actor==='qi')){
       if(items.length>=8)break;
-      const item=app.chatHistory.find(m=>m.id===g.sourceId&&!m.worldDiscussion&&!m.proactive&&!m.responseError&&['user','assistant'].includes(m.role));
-      if(!item||typeof item.content!=='string'||item.content.length>360||await digest(item.content)!==g.digest)continue;
+      const item=app.chatHistory.find(m=>m.id===g.sourceId&&safe(m)&&['user','assistant'].includes(m.role));
+      if(!item||item.content.length>360||await digest(item.content)!==g.digest)continue;
       items.push({sourceId:g.sourceId,revision:g.revision,excerpt:item.content});
     }
-    const text=items.length?JSON.stringify(items):null;
-    if(!main()||text===grant.snapshot&&(!text||grant.expires>Date.now()+3600000))return;
-    await api('/chant-api/snapshot',{items,previous:grant.source_version,generation:grant.generation});
+    const before=readLocal(),prev=grant.snapshot?JSON.parse(grant.snapshot):[];
+    let kept=before.filter(r=>r.epoch===grant.generation&&r.at>Date.now()-lifetime);
+    if(fresh&&fresh.epoch===grant.generation&&fresh.at>Date.now()-lifetime){
+      kept=kept.filter(r=>r.u!==fresh.u&&r.a!==fresh.a);
+      kept.push(fresh);
+    }
+    const valid=[];
+    for(const r of kept){
+      const spec=pairSpec(app.chatHistory,r.u,r.a);
+      if(spec&&r.rev===await digest(spec))valid.push(r);
+    }
+    if(!main()||lifeKey()!==key||document.hidden)return;
+    const rows=valid.sort((a,b)=>b.at-a.at).slice(0,8-items.length);
+    const recent=rows.map(({id,at,topic,state})=>({id,at,topic,state}));
+    const old=prev.filter(r=>r.kind==='daily').map(({id,at,topic,state})=>({id,at,topic,state}));
+    // An empty new phone does not own a different installation's entries.
+    if(!fresh&&!before.length&&old.length)return;
+    if(JSON.stringify(old)!==JSON.stringify(recent)||JSON.stringify(items)!==JSON.stringify(prev.filter(r=>r.kind!=='daily'))){
+      const result=await api('/chant-api/snapshot',{items,recent,previous:grant.source_version,generation:grant.generation});
+      if(!result.updated)return;
+    }
+    if(rows.length)localStorage.setItem(key,JSON.stringify(rows));else localStorage.removeItem(key);
   }
-  return {owner,ensure,pair,subscribe,reconcile,api,request,calendar,sync,session};
+  const sync=()=>queue(()=>transmit());
+  let review;
+  function afterSave(scope){
+    if(scope===owner()&&main()&&readLocal().length){
+      clearTimeout(review);
+      review=setTimeout(()=>void sync(),700);
+    }
+  }
+  return {owner,ensure,pair,subscribe,reconcile,api,request,calendar,sync,session,completed,consent,forTurn,afterSave};
 })();
