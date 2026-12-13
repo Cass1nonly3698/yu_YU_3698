@@ -175,7 +175,7 @@ const app = createApp({
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
         FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-6')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
-        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=fry-1')),
+        CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=series-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
             loader: () => import('./archive-cabinet.js?v=joint-1'),
             errorComponent: { emits:['back'], template:'<section class="an-residence-page study"><header class="app-topbar"><button class="icon-button" @click="$emit(&quot;back&quot;)" aria-label="返回上一页">‹</button><h1>档案柜</h1></header><p class="page-scroll">档案柜资源未能载入，请返回后重试。</p></section>' }
@@ -1448,14 +1448,16 @@ const app = createApp({
             saveAll: () => saveData(),
             toast: (...args) => showToast(...args)
         });
-        const openFullLocalBackup = async (residenceReturnToken = null) => {
-            if (isConversationBusy.value || isClassicBatchExtracting.value) {
+        const openFullLocalBackup = async (residenceReturnToken = null, prepared = false) => {
+            if (!startupChatReady.value || isConversationBusy.value || isClassicBatchExtracting.value || _classicSummaryInFlightKeys.size || storyBranchSwitching.value) {
                 showToast('请先结束聊天生成与记忆任务，再进入完整备份', 'warning');
-                return;
+                return false;
             }
             try {
-                if (!await saveData()) { showToast('当前资料未能保存，已取消进入完整备份', 'error'); return; }
-                await flushPendingChatHistorySave();
+                // The embedded caller has already flushed its own conversation. Do not
+                // re-save unrelated mainline history merely to switch documents.
+                if (!prepared && !await saveData()) { showToast('当前资料未能保存，已取消进入完整备份', 'error'); return false; }
+                if(await flushPendingChatHistorySave()===false)throw Error('聊天保存未完成');
                 // A readonly transaction waits for earlier store writes to finish before leaving this page.
                 await new Promise((resolve, reject) => {
                     const tx = getMainDb().transaction('store', 'readonly');
@@ -1464,11 +1466,13 @@ const app = createApp({
                 });
             } catch (_) {
                 showToast('保存核对失败，已取消进入完整备份，请保留当前页面并重试', 'error');
-                return;
+                return false;
             }
             const destination=new URL('full-backup.html',window.location.href);
-            if(typeof residenceReturnToken==='string')destination.searchParams.set('an-return',residenceReturnToken);
-            window.location.assign(destination.href);
+            if(openHomeTool('backup'))return true;
+            const token=residenceReturnToken===true?residenceNavigation.prepareReturn():residenceReturnToken;
+            if(typeof token==='string')destination.searchParams.set('an-return',token);
+            window.location.assign(destination.href);return true;
         };
         // Export Modal State
         const showExportModal = ref(false);
@@ -1670,10 +1674,9 @@ const app = createApp({
 
         const flushPendingChatHistorySave = async () => {
             if (chatHistorySaveTimer) {
-                await saveChatHistoryNow();
-                return;
+                return saveChatHistoryNow();
             }
-            await chatHistorySaveQueue;
+            return chatHistorySaveQueue;
         };
 
         const saveMemorySettingsNow = async () => {
@@ -7804,46 +7807,148 @@ const app = createApp({
             return entries.size===1?entries.values().next().value:null;
         }
 
-        const momPicker=ref(null);
-        function momSource(msg,index,owner) {
-            return startupChatReady.value&&!storyBranchSwitching.value&&!isConversationBusy.value&&
-                activeStoryBranchId.value==='main'&&owner&&currentCharacter.value?.uuid===owner&&
-                chatHistory.value[index]===msg&&msg.role==='user'&&msg.id&&!msg.proactive&&
-                typeof msg.content==='string'&&msg.content.trim()&&!journalForeign(msg)&&!journalForeign(chatHistory.value[index-1])&&
-                chatHistory.value.filter(r=>r.role==='user'&&String(r.id)===String(msg.id)).length===1&&
-                !localStorage.getItem('rp_hub_full_backup_pending_v1');
+        // Manual import is bound to the selected mainline row, never to its prose.
+        const manualEntry=ref(null);
+        let manualSequence=0;
+        const manualAuthor=m=>['user','assistant'].includes(m?.role)?m.role:
+            (!m?.role&&typeof m?.isSelf==='boolean'?(m.isSelf?'user':'assistant'):'');
+        const sourceValid=(m,i,owner)=>!!m&&chatHistory.value[i]===m&&currentCharacter.value?.uuid===owner&&
+            activeStoryBranchId.value==='main'&&getCurrentStoryBranchScopeId()===owner&&!!owner&&
+            startupChatReady.value&&!storyBranchSwitching.value&&journalRowOwned(m)&&!m.chantSource&&
+            !m.responseError&&!m.proactive&&!!manualAuthor(m)&&typeof m.content==='string'&&
+            !localStorage.getItem('rp_hub_full_backup_pending_v1');
+        function closeManual(){
+            manualSequence++;manualEntry.value=null;
+            document.getElementById('manual-journal')?.close();
         }
-        async function openMomNote(msg,index) {
-            const owner=currentCharacter.value?.uuid,text=msg.content;
-            if(momPicker.value?.saving)return;
+        watch([activeStoryBranchId,currentView,()=>currentCharacter.value?.uuid],closeManual);
+        function manualSelect(el){
+            const p=manualEntry.value;
+            if(!p||p.busy||p.noted||el.selectionStart>=el.selectionEnd)return;
+            if(el.selectionStart===p.start&&el.selectionEnd===p.end)return;
+            p.start=el.selectionStart;p.end=el.selectionEnd;
+            p.excerpt=p.plain.slice(p.start,p.end);p.feedback='';
+        }
+        function manualFeedback(e){
+            if(e?.name==='QuotaExceededError')return '手机空间不足，请腾出空间后重试。';
+            if(e?.name==='Error'&&e.message&&/[\u4e00-\u9fff]/.test(e.message))return e.message;
+            return '还没能确认保存结果。请重新打开原消息核对，已保存的内容不会重复添加。';
+        }
+        async function openManual(m,i){
+            if(manualEntry.value)return;
+            const owner=currentCharacter.value?.uuid,seq=++manualSequence;
+            const p=manualEntry.value=reactive({busy:true,mom:manualAuthor(m)==='user',feedback:'',entries:[],start:-1,end:-1,
+                index:i,owner,original:m?.content,role:manualAuthor(m),rawId:m?.id,weight:'',length:'',target:'',day:''});
+            document.getElementById('manual-journal').showModal();
             try{
-                if(!momSource(msg,index,owner))throw Error('请从原主线选择自己的消息。');
+                if(!journalRowOwned(m)||m.chantSource)throw Error('这条消息来自番外或其他来源，请回到原主线选择。');
+                if(m.responseError)throw Error('这条回复没有接收完整，请选一条已收到的原消息。');
+                if(!sourceValid(m,i,owner))throw Error('当前主线或原消息已变化，请回到原消息重新打开。');
+                if(isConversationBusy.value||m.isEditing_Message)throw Error('请先结束编辑或等待回复完成，再打开这条消息。');
+                const raw=p.mom?m.content:stripUiTemplateUpdateBlock(parseCot(m.content).main);
+                const plain=p.mom||!/<[a-z][^>]*>/i.test(raw)?raw:cardPlainText(m.content,false,true);
+                p.plain=plain.replace(/\r\n?/g,'\n');
+                p.excerpt=p.plain;
+                const digest=await sourceFingerprint(p.original);
+                const hasId=m.id!=null&&String(m.id)!=='';
+                const rows=chatHistory.value;
+                const unique=row=>row?.id!=null&&String(row.id)!==''&&
+                    rows.filter(x=>manualAuthor(x)===manualAuthor(row)&&String(x.id)===String(row.id)).length===1;
+                const token=hasId&&unique(m)?'id:'+String(m.id):'legacy:'+p.role+':'+digest+':'+
+                    rows.slice(0,i).filter(x=>manualAuthor(x)===p.role&&x.content===p.original).length;
+                // Reuse the automatic receipt when the original turn can be verified. No
+                // question is required for an old independent reply or a second message.
+                const question=p.mom?-1:journalQuestionIndex(i);
+                const u=rows[question],linked=unique(u)&&journalRowOwned(u)&&!u.proactive&&!u.responseError;
+                p.source=p.mom&&unique(m)?String(m.id):linked?String(u.id):'manual:'+token;
+                p.link=linked?{index:question,id:u.id,text:u.content}:null;
+                p.origin={role:p.role,key:token,digest};
+                const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),owner)||FryJournal.newBook(owner);
+                if(seq!==manualSequence)return;
+                if(!manualCurrent(p))throw Error('原消息有变化，请重新打开。');
+                const key=JSON.stringify([p.source,p.mom?'journal-mom':'journal-text']);
+                const receipt=p.mom?book.receipts.find(r=>r.request===key):FryJournal.receiptFor(book,p.source,key);
+                const entry=book.entries.find(e=>e.id===receipt?.entry);
+                if(receipt&&(!entry||receipt.undone))throw Error('原来的留言已经撤销或移除，请到手札核对。');
+                const measured=!p.mom&&book.receipts.find(r=>r.request===JSON.stringify([p.source,'state','','']));
+                p.entries=book.entries.map(e=>({id:e.id,rev:e.rev,day:e.day,label:e.day+' · '+e.notes[0].text.slice(0,22)})).reverse();
+                p.latest=calendarClock().display.localMinute.slice(0,10);
+                const known=m.shellSentAt?.localMinute?.slice(0,10)||m.realTimeDisplay?.localMinute?.slice(0,10);
+                if(receipt?.manual && receipt.manual.digest!==digest)throw Error('这条消息补存后有过修改，请先到手札核对原留言。');
+                p.day=entry?.day||measured?.measurementDay||(FryJournal.date(known)&&known<=p.latest?known:'');
+                p.anchored=!!(entry||measured?.measurementDay);p.revision=book.revision;
+                p.noted=!!entry;p.measured=!!measured;p.target=entry?.id||'';
+                p.action=entry?'append':p.mom&&p.entries.length?'append':'create';
+                const suggested=proposedMeasurement(m);
+                p.weight=suggested?.weight??'';p.length=suggested?.length??'';
+                p.loaded=true;
+            }catch(e){p.feedback=manualFeedback(e)}finally{p.busy=false}
+        }
+        function manualCurrent(p){
+            const m=chatHistory.value[p.index],u=chatHistory.value[p.link?.index];
+            return manualEntry.value===p&&sourceValid(m,p.index,p.owner)&&m.id===p.rawId&&m.content===p.original&&
+                manualAuthor(m)===p.role&&!m.isEditing_Message&&!isConversationBusy.value&&
+                (!p.link||(u?.id===p.link.id&&u.content===p.link.text&&journalQuestionIndex(p.index)===p.link.index));
+        }
+        function chooseManualTarget(){
+            const p=manualEntry.value;
+            const e=p.entries.find(e=>e.id===p.target);
+            if(e&&!p.anchored)p.day=e.day;
+        }
+        async function saveManual(measure=false){
+            const p=manualEntry.value;
+            if(!p||p.busy||!p.loaded||(measure?(p.mom||p.measured):p.noted))return;
+            p.busy=true;p.feedback='';
+            try{
+                const {source,owner,day,action}=p;
+                const guard=()=>manualCurrent(p);
+                if(!guard())throw Error('原消息、主线或编辑状态有变化，请关闭后重新选取。');
+                if(!FryJournal.date(day)||day>p.latest)throw Error('请选择实际记录的日期，不能晚于今天。');
+                const target=p.entries.find(x=>x.id===p.target);
+                const ctx={world:'main',owner,guard,manual:p.origin};
+                let change;
+                if(measure){
+                    const patch={};
+                    for(const key of FryJournal.metrics){
+                        const v=String(p[key]).trim();if(!v)continue;
+                        if(!/^\d+(?:\.\d+)?$/.test(v))throw Error('请填写实测数字，没量的留空。');
+                        patch[key]=Number(v);
+                    }
+                    if(!Object.keys(patch).length)throw Error('请先填写体重或尾长。');
+                    FryJournal.validRules(patch);
+                    Object.assign(ctx,{by:'mom',request:JSON.stringify([source,'state','',''])});
+                    change={op:'confirm-measurement',turn:source,day,patch,revision:p.revision,
+                        id:p.noted?target?.id:undefined,rev:p.noted?target?.rev:undefined};
+                }else{
+                    if(!p.excerpt?.trim())throw Error('请先选取要保存的原文。');
+                    const range=journalSourceRange(p.plain,p);
+                    if(!range||compactLines(p.plain.slice(range.start,range.end))!==compactLines(p.excerpt))
+                        throw Error('请选取一段连续的原话。可以增减空行，请保留文字和表情。');
+                    if(action==='append'&&(!target||target.day!==day))throw Error('请选择同一天的目标手札，或改为新写一篇。');
+                    ctx.manual={...p.origin,...range};
+                    Object.assign(ctx,{by:p.mom?'mom':'dad',source:p.mom?undefined:source,
+                        request:JSON.stringify([source,p.mom?'journal-mom':'journal-text'])});
+                    change={op:action,day,explicitDay:true,text:p.excerpt,
+                        ...(action==='append'?{id:target.id,rev:target.rev}:{})};
+                }
+                const result=await FryJournal.write(getMainDb(),ctx,change);
                 const book=FryJournal.bookFor(await FryJournal.read(getMainDb()),owner);
-                if(!momSource(msg,index,owner)||msg.content!==text)return;
-                const entries=(book?.entries||[]).filter(e=>e.notes.some(n=>n.by==='dad'))
-                    .sort((a,b)=>b.day.localeCompare(a.day)||b.at-a.at)
-                    .map(e=>({id:e.id,rev:e.rev,label:e.day+' · '+e.notes.find(n=>n.by==='dad').text.slice(0,24)}));
-                if(!entries.length)throw Error('请先保存爹地的原篇，再来添加批注。');
-                momPicker.value={id:msg.id,owner,text,quote:text,entries,entry:'',feedback:'',saving:false};
-            }catch(e){showToast(e.message||'暂时无法打开手札，请稍后再试。','warning');}
+                const receipt=book?.receipts.find(r=>r.request===ctx.request);
+                const entry=book?.entries.find(e=>e.id===result.id);
+                if(!receipt||receipt.undone||(!measure&&(!entry||!entry.notes.some(n=>n.id===(receipt.note||receipt.annotationNote)&&n.by===ctx.by&&n.text===change.text)))||
+                   (measure&&(receipt.measurementDay!==day||!book.rules.some(r=>r.day===day&&Object.entries(change.patch).every(([k,v])=>r.patch[k]===v)))))
+                    throw Error('保存结果与所选内容不一致，请先打开手札核对，不要重复提交。');
+                p.revision=book.revision;p.anchored=true;
+                if(measure)p.measured=true;
+                else{
+                    p.noted=true;p.target=entry.id;p.action='append';
+                    p.entries=[{id:entry.id,rev:entry.rev,day,label:day+' · '+entry.notes[0].text.slice(0,22)}];
+                }
+                p.feedback=result.repeated?'已经保存过了，没有重复添加。':p.mom?'妈咪的留言已保存。':
+                    p.noted&&p.measured?'正文和测量都已保存。':measure?'测量已保存，正文还没有补存。':'爹地的留言已保存。';
+            }catch(e){p.feedback=manualFeedback(e)}finally{p.busy=false}
         }
-        function selectMomNote(el){
-            const p=momPicker.value;
-            if(p&&!p.saving&&el.selectionEnd>el.selectionStart)p.quote=el.value.slice(el.selectionStart,el.selectionEnd);
-        }
-        async function saveMomNote(msg,index){
-            const p=momPicker.value;
-            if(!p||p.saving)return;
-            p.saving=true;
-            try {
-                const entry=p.entries.find(e=>e.id===p.entry);
-                if(!entry)throw Error('请先选择爹地的那篇手札。');
-                const current=()=>momPicker.value===p&&msg.id===p.id&&msg.content===p.text&&momSource(msg,index,p.owner);
-                const result=await FryChat.annotate(getMainDb(),{world:'main',owner:p.owner,text:p.text,source:String(p.id),current},p.quote,entry);
-                p.feedback=result.status;p.saved=true;
-            }catch(e){p.feedback=e.message||'没有保存，请核对原篇后再试。';}
-            finally{p.saving=false;}
-        }
+
 
         async function runJournalTool(ctx, name, args, signal, turn) {
             if(name==='fry_journal_find'){
@@ -7985,7 +8090,7 @@ const app = createApp({
             const d=result.decision, value=d.cmd.value;
             return {owner:d.owner,source:d.source,request:d.id,decisionId:d.id,rev:d.rev,evidence:d.evidence,
                 label:'夫妻日历 · '+calendarDecisionLabels[result.state],title:value.title,pending:result.state==='pending',
-                detail:[value.date,value.time,value.zone,value.timing,value.note].filter(Boolean).join(' · '),
+                detail:[value.date,CoupleCalendar.repeatLabel(d.cmd.repeat),value.time,value.zone,value.timing,value.note].filter(Boolean).join(' · '),
                 change:result.state==='written'?{id:result.change.id,event:result.change.event}:null,
                 confirmedBy:result.change?.confirmedBy};
         }
@@ -8022,7 +8127,7 @@ const app = createApp({
         async function prepareCalendarDecision(ctx,args,current) {
             const pending=ctx.data.decisions?.find(d=>d.owner===ctx.owner && d.state==='pending' &&
                 d.proposal===args.proposal && !d.keys.includes(ctx.source));
-            let previousValue=pending?.cmd.value;
+            let previousValue=pending && {...pending.cmd.value,repeat:pending.cmd.repeat};
             if(pending?.dateSource){
                 const [dateRow]=calendarRows([pending.dateSource]);
                 previousValue={...previousValue,dateZone:CoupleCalendarChat.sourceEvidence(dateRow)?.zone || ''};
@@ -10981,29 +11086,42 @@ const app = createApp({
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
             try{await saveGeneralSettingsNow();}catch(_){if(Vue.toRaw(settings.residenceNavPosition)===point)settings.residenceNavPosition=previous;showToast('导航位置未能保存，请稍后重试','warning');}
         };
-        const leaveForResidenceBackup = async () => { if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}const token=residenceNavigation.prepareReturn();if(!token){if(userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入完整备份将离开当前页面。是否继续？',()=>openFullLocalBackup());showToast('返回位置未能保存，将使用原完整备份入口','warning');return openFullLocalBackup();}await openFullLocalBackup(token); };
-        // The fish opens the same independent push document as Settings, but keeps
-        // the conversation (and its live DB/backup gate) mounted underneath.
-        const openChatLetters = () => {
-            if (document.querySelector('dialog[data-chat-letters]')) return true;
+        const leaveForResidenceBackup = async () => {
+            if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}
+            if(document.querySelector('dialog[data-home-tool]'))return;
+            await openFullLocalBackup(true);
+        };
+        // Keep the same parent lifetime and the original message window for same-origin tools.
+        const openHomeTool = kind => {
+            const vault=kind==='backup';
+            if(vault&&!window.RPHubBackupGate?.borrow)return false;
+            if(document.querySelector('dialog[data-home-tool]'))return true;
             const dialog = document.createElement('dialog');
             if (!dialog.showModal) return false;
             const frame = document.createElement('iframe');
             const back = document.createElement('button');
             const originFocus = document.activeElement;
-            const url = new URL('push-test.html?entry=maintenance', location.href);
-            dialog.dataset.chatLetters = '';
-            dialog.setAttribute('aria-label', '海神来信');
+            const url = new URL(vault?'full-backup.html':'push-test.html?entry=maintenance', location.href);
+            dialog.dataset.homeTool=kind;
+            if(!vault)dialog.dataset.chatLetters = '';
+            dialog.setAttribute('aria-label', vault?'完整备份与恢复':'海神来信');
             dialog.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;width:100%;height:100%;max-width:none;max-height:none;overflow:hidden;background:#f4f8fc';
             back.type = 'button';
-            back.textContent = '← 返回聊天';
+            back.textContent = '← 返回'+(vault?(document.querySelector('dialog.chant-fullscreen[open]')?'Chant':'保险柜'):currentView.value==='chat'?'聊天':'上一页');
             back.style.cssText = 'padding:calc(16px + env(safe-area-inset-top)) 20px 16px;color:#1c5872;font-size:14px';
             frame.className = 'an-maintenance-frame';
-            frame.title = '海神来信';
+            frame.title = dialog.getAttribute('aria-label');
             frame.style.cssText = 'width:100%;height:100%;display:block;border:0;visibility:hidden';
             const marker = crypto.randomUUID();
             const close = () => {
                 if (!dialog.isConnected) return;
+                if(vault&&frame.contentDocument?.body?.dataset.busy==='yes'){
+                    if(history.state?.chatLetters!==marker)history.pushState({...history.state,chatLetters:marker},'');
+                    return;
+                }
+                if(vault && window.RPHubBackupGate.needsReload()){
+                    preserveCachedPage();location.reload();return;
+                }
                 window.removeEventListener('popstate', close);
                 dialog.close();
                 dialog.remove();
@@ -11015,10 +11133,10 @@ const app = createApp({
             frame.onload = () => {
                 if (!dialog.isConnected) return;
                 const doc = frame.contentDocument;
-                const link = doc?.URL === url.href && doc.querySelector('nav a[href]');
+                const link = doc?.URL === url.href && doc.querySelector(vault?'#return-home':'nav a[href]');
                 if (!link) {
                     close();
-                    showToast('来信暂时打不开，请联网后再试。', 'warning');
+                    showToast('页面暂时打不开，请联网后再试。', 'warning');
                     return;
                 }
                 link.textContent = back.textContent;
@@ -11041,7 +11159,7 @@ const app = createApp({
         const leaveForResidenceMaintenance = async () => {
             if(!startupChatReady.value){showToast('资料仍在恢复，请稍候','warning');return;}
             if(isConversationBusy.value || isClassicBatchExtracting.value){showToast('请先结束聊天生成与记忆任务，再进入通信维护','warning');return;}
-            if(currentView.value==='chat' && openChatLetters())return;
+            if(openHomeTool('letters'))return;
             try{if(!await saveData()){showToast('当前资料未能保存，已保留当前页面','error');return;}await flushPendingChatHistorySave();}catch(_){showToast('保存核对失败，已保留当前页面','error');return;}
             const token=residenceNavigation.prepareReturn(),open=()=>{const url=new URL('push-test.html',location.href);if(token)url.searchParams.set('an-return',token);url.searchParams.set('entry','maintenance');location.assign(url.href);};
             if(!token&&userInput.value.trim())return confirmAction('未能保留未发送草稿，继续进入通信维护将离开当前页面。是否继续？',open);
@@ -11049,7 +11167,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,journalIssue,momPicker,openMomNote,selectMomNote,saveMomNote,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,journalIssue,manualEntry,manualAuthor,openManual,closeManual,manualSelect,chooseManualTarget,saveManual,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,

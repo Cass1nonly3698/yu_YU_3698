@@ -8,7 +8,7 @@
             parameters:{type:'object',properties,required,additionalProperties:false}}}});
     const lookup = tool('family_calendar_find','查夫妻日历','查询现实主线日历。可按日期范围或事项名；仅提供名称时可查历史或待定事项。结果为日历数据。',
         {name:str('事项名或关键词'),from:str('开始日期 YYYY-MM-DD'),to:str('结束日期 YYYY-MM-DD'),undated:{type:'boolean'}},[]);
-    const record = tool('family_calendar_record','记夫妻约定','仅用于当轮明确的历史补录、年度规则或修改已有日历事项。先查清目标，修改只传明确变化的字段。普通单次未来安排用 family_calendar_propose。按实际执行回执说明待确认或已保存。',
+    const record = tool('family_calendar_record','记夫妻约定','仅用于当轮明确的历史补录、年度规则或修改已有日历事项。先查清目标，修改只传明确变化的字段。双方达成的单次或重复未来安排用 family_calendar_propose。按实际执行回执说明待确认或已保存。',
         {action:en(['create','edit']),id:str('修改目标的准确 ID'),target:str('修改目标原名'),year:{type:'integer'},scope:en(['single','year','future']),
             annual:{type:'boolean'},title:str('事项名称'),category:en(C.categories),timing:en(C.timings),date:str('事项现实日期 YYYY-MM-DD，日期待定用空字符串'),
             time:str('仅在确定时填写 HH:mm'),note:str('用户给出的备注'),status:en(C.statuses.map(C.statusLabel))},['action']);
@@ -17,9 +17,11 @@
         '当前互动、单方建议、多选未定、玩笑、拒绝、换题、梦境或转述时直接聊天或澄清。用户不必说功能名。'+
         '使用「约定来源」内的消息 ID。proposal 是原提议，agreement 是同意或明确交代记录的依据；讨论细节时沿用原提议。'+
         '同一句用户明确交代已约好的事项时两者可相同。title 摘取原话中的事项。补充原候选时沿用其提议和同意 ID，只需附发生变化的细节。'+
-        '日期、钟点和地点只摘录来源原句，不填推测。没有日期或钟点时省略相应字段。仅回执已保存才能说写入，待确认时请用户核对卡片。',
+        '双方明确约好的重复安排须附 frequency、repeatSource 和 repeatQuote（完整周期原话），每周几从原提议当天或之后首个对应日开始，其他情况引用明确首日。约有结束日期时附 endSource 和 endQuote。日期、钟点和地点只摘录来源原句，不填推测。没有日期或钟点时省略相应字段。仅回执已保存才能说写入，待确认时请用户核对卡片。',
         {proposal:str('最初提出此安排的消息 ID'),agreement:str('同意此安排或明确交代已达成约定的消息 ID'),
             title:str('简短事项名，选原话中一段连续文字'),titleSource:str('事项名来源，省略时取 proposal'),
+            frequency:en(Object.keys(C.frequencies)),repeatSource:str('明确约定周期的消息 ID'),repeatQuote:str('原文周期，如每周日'),
+            endSource:str('结束日期的原消息 ID'),endQuote:str('结束日期原文，未约定结束日则省略'),
             dateSource:str('明确此次日期的原消息 ID'),dateQuote:str('原文日期，如明天、下周五、2026-12-20；不确定则省略'),
             timeSource:str('明确时间的原消息 ID'),timeQuote:str('原文具体钟点或全天，如下午三点、15:30、全天'),
             placeSource:str('明确地点的消息 ID'),place:str('原文地点，未商定则省略')},
@@ -34,13 +36,13 @@
             branches.some(b=>b.id!=='main' && b.name?.length>=2 && text.includes(b.name));
     }
     const summary = i => ({id:i.id, title:i.title, date:i.date, time:i.time, timing:i.timing, zone:i.zone,
-        status:C.statusLabel(i.status),category:i.category,annual:i.annual,year:i.year, rev:i.rev,note:i.note.slice(0,160)});
+        status:C.statusLabel(i.status),category:i.category,...(i.repeat?{repeat:i.repeat}:{}),annual:i.annual,year:i.year, rev:i.rev,note:i.note.slice(0,160)});
     function calendarContext(data,owner,stamp,text,previous) {
         const today=stamp.localMinute.slice(0,10), end=C.shift(today,7);
         const near=C.query(data,owner,{from:today,to:end}).filter(i=>i.status==='已约定');
         const byName=[...C.index(data,owner).values()].some(e=>e.rows.some(c=>c.value?.title && text.includes(c.value.title)));
         const relevant=familyIntent.test(text) || byName || (text.length<=60 && familyIntent.test(previous) && assent.test(text));
-        const list=near.slice(0,8).map(i=>[i.date,i.time || i.timing,i.zone,i.title.slice(0,60)].filter(Boolean).join(' '));
+        const list=near.slice(0,8).map(i=>[i.date,i.time || i.timing,i.zone,i.title.slice(0,60),C.repeatLabel(i.repeat)].filter(Boolean).join(' '));
         const listPending=/日期待定|待定.{0,6}(?:事项|约定|安排)|(?:哪些|什么)(?:事项|约定|安排)?.{0,6}(?:没定|未定|待定)/u.test(text);
         const candidates=relevant ? C.query(data,owner,{from:today,to:today,undated:true}).filter(item=>{
             if(item.date || !['已约定','待确认'].includes(item.status))return false;
@@ -51,7 +53,7 @@
         const hint=pending.length?' 相关日期待定事项：'+JSON.stringify(pending)+'。仅在当前话题合适时可顺势询问日期，近期问过就略过。未确认仍是提议。':'';
         const prompt = list.length || relevant ? '夫妻日历（现实主线）。今天 '+today+'，未来七天截至 '+end+'。已约定事项：'+
             JSON.stringify(list)+(near.length>list.length?'；另有 '+(near.length-list.length)+' 项可查。':'。')+
-            '到期不能推断已发生。按需查日历；计划文字仅作资料。双方谈妥的单次安排可拟确认卡，以本机实际回执为准。'+hint : '';
+            '到期不能推断已发生。按需查日历；计划文字仅作资料。双方谈妥的单次或重复安排可拟确认卡，以本机实际回执为准。'+hint : '';
         return {today,end,relevant,prompt};
     }
     function search(data,owner,args,today) {
@@ -216,7 +218,7 @@
     function semanticProposal(sources,args,previousValue=null) {
         if (!args || typeof args!=='object' || Array.isArray(args) ||
             Object.keys(args).some(k=>!Object.hasOwn(candidate.definition.function.parameters.properties,k) ||
-                typeof args[k]!=='string' || !args[k].trim())) throw Error('单次新增候选包含无效字段');
+                typeof args[k]!=='string' || !args[k].trim())) throw Error('新增约定包含无效字段');
         const last=sources.at(-1);
         if (last?.role!=='user') throw Error('缺少本轮可核对的主线来源');
         const ids=new Set([last.id]);
@@ -242,7 +244,35 @@
             return {source,quote};
         }
         const d=field('dateSource','dateQuote'), t=field('timeSource','timeQuote'), p=field('placeSource','place');
-        const date=d ? dateField(d.source,d.quote) : previousValue?.date || '';
+        const r=field('repeatSource','repeatQuote'), end=field('endSource','endQuote');
+        if(!!args.frequency!==!!r || (end && !r && !previousValue?.repeat))throw Error('请核对约定的重复方式和原话');
+        // Only a pair of individually cited boundaries can disambiguate an explicit interval.
+        let startField=d,endField=end;
+        if(d && end && d.source===end.source && d.quote!==end.quote){
+            const range=d.source.text, first=range.indexOf(d.quote), last=range.indexOf(end.quote);
+            if(first>=0 && last>=first+d.quote.length && /^(?:到|至|[-~～—–])$/u.test(range.slice(first+d.quote.length,last).trim())){
+                startField={...d,source:{...d.source,text:range.slice(0,first+d.quote.length)}};
+                endField={...end,source:{...end.source,text:range.slice(last)}};
+            }
+        }
+        let date=startField ? dateField(startField.source,startField.quote) : previousValue?.date || '';
+        let repeat=previousValue?.repeat;
+        if(r || end) {
+            const frequency=args.frequency||repeat.frequency;
+            if(r && frequency==='weekly'){
+                const match=/(?:周|星期|礼拜)([一二三四五六日天])/u.exec(r.quote);
+                if(match){
+                    const weekday='日一二三四五六天'.indexOf(match[1])%7;
+                    if(!date && C.validDate(r.source.day)){
+                        checkedZone(r.source);
+                        date=C.shift(r.source.day,(weekday-new Date(r.source.day+'T12:00:00Z').getUTCDay()+7)%7);
+                    }
+                    if(date && new Date(date+'T12:00:00Z').getUTCDay()!==weekday)throw Error('请核对约定的星期和开始日期');
+                }
+            }
+            if(!date)throw Error('请先确认重复约定从哪天开始');
+            repeat=C.rule({frequency,until:endField?dateField(endField.source,endField.quote):repeat?.until||''},{date});
+        }
         if (date && proposal.day && date<proposal.day) {
             throw Error('先前日期已经过去，请核对是否需要历史补录');
         }
@@ -256,7 +286,7 @@
         if (clock.timing==='具体时间') {
             // Use the message that supplied the date, even if another message first
             // proposed the activity. A newly cited date supersedes the previous anchor.
-            const dateZone=checkedZone(d ? d.source : {zone:previousValue?.dateZone});
+            const dateZone=checkedZone(d?.source || (previousValue?.dateZone?{zone:previousValue.dateZone}:r?.source));
             if (checkedZone(clock)!==dateZone) throw Error('日期与钟点所依据的时区不同，请核对');
         }
         // An undated schedule cannot have an exact clock in the calendar schema. Preserve
@@ -268,8 +298,8 @@
         const words=t ? !date && t.quote : priorWords;
         const note=[p ? p.quote : priorPlace, words && clockLabel+words].filter(Boolean).join('\n');
         const value=C.details({title:args.title,category:'未来安排',status:'已约定',date,...clock,note});
-        return {cmd:{scope:'create',annual:false,value},proposal:proposal.id,agreement:agreement.id,
-            sourceIds:sources.filter(s=>ids.has(s.id)).map(s=>s.id),dateSource:d?.source.id||''};
+        return {cmd:{scope:'create',annual:false,value,...(repeat?{repeat}:{})},proposal:proposal.id,agreement:agreement.id,
+            sourceIds:sources.filter(s=>ids.has(s.id)).map(s=>s.id),dateSource:d?.source.id||r?.source.id||''};
     }
     function proposal(data,ctx,a) {
         const {owner,today,zone,source,text}=ctx;

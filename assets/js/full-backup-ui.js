@@ -2,7 +2,7 @@
     'use strict';
     const $ = id => document.getElementById(id);
     let api;
-    try { api = RPHubFullBackup.create(); api.pending(); }
+    try { api = RPHubFullBackup.create({progress:message=>status(message)}); api.pending(); }
     catch (_) { $('status').hidden = false; $('status').textContent = '浏览器存储不可用，请检查存储权限后重开。未读取或写入新家资料。'; document.querySelectorAll('button,input').forEach(b => { b.disabled = true; }); return; }
     let busy = false, plan = null;
     const labels = { characters: '角色', branches: '分支', messages: '聊天原文', summaries: '总结及来源', compressed: '二次压缩', vectors: '向量', worldinfo: '世界书', presets: '预设', letters: '小纸条', records: '资料记录', fryEntries:'成长日记', fryNotes:'手札留言', fryImages:'手札原图', shells:'拾贝收藏', shellImages:'拾贝原图', calendarItems: '日历事项', calendarChanges: '日历修改记录', novelBooks: '独立小说', novelChapters: '小说章节' };
@@ -25,14 +25,14 @@
     }
     const status = (text, error = false) => { $('status').hidden = false; $('status').textContent = text; $('status').dataset.error = String(error); };
     function refreshRecovery() {
-        const pending = api.pending(); $('recovery').hidden = !pending; $('normal-tools').hidden = !!pending;
+        const pending = api.pending(); $('recovery').hidden = !pending; $('normal-tools').hidden = !!pending||!!(window.frameElement&&window.parent.RPHubBackupGate?.needsReload?.());
         $('return-home').hidden = !!pending;
     }
     async function perform(fn) {
         if (busy) return;
-        busy = true; document.querySelectorAll('button,input').forEach(b => { b.disabled = true; });
+        busy = true; document.body.dataset.busy='yes'; document.querySelectorAll('button,input').forEach(b => { b.disabled = true; });
         try { await fn(); } catch (e) { status(e?.name === 'BackupError' ? e.message : '操作未完成，请检查文件、浏览器能力与可用空间。未输出任何私人资料。', true); }
-        finally { busy = false; document.querySelectorAll('button,input').forEach(b => { b.disabled = false; }); $('restore-button').disabled = !$('confirm-restore').checked || !plan; refreshRecovery(); }
+        finally { busy = false; delete document.body.dataset.busy; document.querySelectorAll('button,input').forEach(b => { b.disabled = false; }); $('restore-button').disabled = !$('confirm-restore').checked || !plan; refreshRecovery(); }
     }
     const reset = () => { plan = null; $('preview').hidden = true; $('confirm-restore').checked = false; $('restore-button').disabled = true; };
     function tab(name) {
@@ -46,23 +46,23 @@
         const password = $('export-password').value;
         if (password !== $('export-confirm').value) return status('两次密码不一致，请重新确认。', true);
         status('正在读取已保存资料并加密，请稍候…');
-        const result = await api.backup(password), blob = new Blob([result.text], { type: 'application/octet-stream' });
+        const result = await api.backup(password), blob = result.blob || new Blob([result.text], { type: 'application/octet-stream' });
         const url = URL.createObjectURL(blob), a = document.createElement('a');
         a.href = url; a.download = 'RP-Hub-complete-' + new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) + '.rphub'; document.body.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         $('export-password').value = $('export-confirm').value = '';
         const novels = result.counts.novelBooks === undefined ? '' : `已包含 ${result.counts.novelBooks} 本独立小说，共 ${result.counts.novelChapters} 章。\n`;
-        status(`加密文件已生成：${result.counts.characters} 个角色，${result.counts.messages} 条原文，${result.counts.summaries} 条总结及来源，${result.counts.vectors} 份向量。\n${novels}请确认文件已存入“文件”或安全位置；浏览器不能保证下载已由系统保存。密码无法找回。`);
+        status(`加密文件已生成：${result.counts.characters} 个角色，${result.counts.messages} 条原文，${result.counts.summaries} 条总结及来源，${result.counts.vectors} 份向量。\n${novels}请在“文件”里确认备份已经存好，再选回这份文件做恢复预检。预检不会改动资料。密码无法找回。${result.blob?'这份分块备份请用本版或更新的岸打开。':''}`);
     }));
     $('backup-file').addEventListener('change', reset);
     $('restore-password').addEventListener('input', reset);
     $('preflight').addEventListener('click', () => perform(async () => {
         reset(); const file = $('backup-file').files[0];
         if (!file) return status('请先选择完整备份文件。', true);
-        if (file.size > RPHubFullBackup.constants.MAX_FILE_BYTES) return status('文件超过本版安全处理上限，未读取或写入。', true);
+
         status('正在解密并逐项预检，暂不写入资料…');
         let text;
-        try { text = await file.text(); }
+        try { await file.slice(0,8).arrayBuffer();text=file; }
         catch (_) { throw Object.assign(new Error('备份文件读取失败（FILE_READ）；请确认文件已下载到本机，未写入资料'), { name: 'BackupError' }); }
         const archive = await api.decrypt(text, $('restore-password').value);
         plan = await api.preflight(archive);
@@ -90,6 +90,10 @@
         status('正在保存加密回退记录、恢复并核对，请勿关闭…');
         const result = await api.restore(plan, $('restore-password').value, { planDigest: plan.planDigest, replaceConflicts: true });
         $('restore-password').value = ''; reset();
+        if(result.status==='verified'&&window.frameElement){
+            $('normal-tools').hidden=true;
+            $('return-home').textContent='← 重新打开已恢复的家';
+        }
         status(result.status === 'unchanged' ? '资料已一致，无需重复写入。原推送身份保持不变。' : '完整性验证通过。资料已恢复，原推送身份未触碰。\n可返回小家检查；请继续保留 Safari 原数据与原备份文件。');
     }));
     for (const [id, mode] of [['resume', 'resume'], ['rollback', 'rollback']]) $(id).addEventListener('click', () => perform(async () => {

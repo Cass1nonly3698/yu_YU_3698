@@ -528,7 +528,9 @@ async function click(e){
  case 'later':cache('introduced',true);return render(page.scrollTop);
  case 'socialVault':{
    b.disabled=true;
-   try{await keepConversation(await request('dialogue'));parent.location.assign(new URL('full-backup.html',parent.document.baseURI).href)}
+   try{await keepConversation(await request('dialogue'));const host=parent.document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy;
+     if(!host?.openFullLocalBackup)throw Error();
+     if(!await host.openFullLocalBackup(true,true))say('请等当前聊天和记忆整理结束后，再打开备份。','alert')}
    catch{say('还没取齐微信原文。请联网后再点完整加密备份。','alert')}
    finally{b.disabled=false}
    return;

@@ -48,7 +48,103 @@
         }
         return events;
     }
+    const frequencies={daily:'每天',weekly:'每周',monthly:'每月',yearly:'每年'};
+    const series = e => !!e?.rows.some(c=>!e.undone.has(c.id) && (c.repeat || c.scope==='all'));
+    function rule(input,value) {
+        requireValue(input && Object.hasOwn(frequencies,input.frequency) && typeof input.frequency==='string' &&
+            Object.keys(input).every(k=>k==='frequency'||k==='until') && validDate(value.date) &&
+            (!('until' in input) || input.until==='' || validDate(input.until) && input.until>=value.date),
+            '请核对重复频率、开始日期和结束日期');
+        return {frequency:input.frequency,until:input.until||''};
+    }
+    const repeatLabel=r=>r ? frequencies[r.frequency]+(r.until?' · 至 '+r.until:' · 永不结束') : '';
+    const sameRule=(a,b)=>a?.frequency===b?.frequency && (a?.until||'')===(b?.until||'');
+    function matches(seg,day) {
+        if(!seg || day<seg.value.date || seg.repeat?.until && day>seg.repeat.until)return false;
+        const start=seg.value.date;
+        switch(seg.repeat?.frequency){
+            case 'daily':return true;
+            case 'weekly':return (Date.parse(day)-Date.parse(start))%604800000===0;
+            case 'monthly':return day.slice(8)===start.slice(8);
+            case 'yearly':return day.slice(5)===start.slice(5);
+            default:return start===day;
+        }
+    }
+    // Segment boundaries and overrides use the scheduled day, never the rescheduled day.
+    // An edit replaces only the selected suffix. Stable single-day overrides survive rule edits.
+    function schedule(e) {
+        let parts=[];
+        const singles=new Map();
+        // A legacy birthday can adopt the new rules without losing earlier yearly exceptions.
+        if(e.rows[0]?.annual){
+            const prior={...e,rows:e.rows.slice(0,e.rows.findIndex(r=>r.scope==='all'&&!e.undone.has(r.id)))};
+            const years=new Set(prior.rows.filter(r=>r.initial||r.scope==='year').map(r=>r.year));
+            for(const year of years){
+                const old=occurrence(prior,year), base=occurrence(prior,year,true);
+                if(!old||!base)continue;
+                const patch=Object.fromEntries(fields.filter(k=>old[k]!==base[k]).map(k=>[k,old[k]]));
+                if(['timing','time','zone'].some(k=>Object.hasOwn(patch,k)))for(const k of ['timing','time','zone'])patch[k]=old[k];
+                singles.set(base.date,patch);
+            }
+        }
+        for(const row of e.rows) {
+            if(e.undone.has(row.id)||row.scope==='undo')continue;
+            if(row.scope==='once') {
+                singles.set(row.anchor,{...singles.get(row.anchor),...row.value});
+            } else if(row.scope==='all' || row.scope==='create' && row.repeat || row.scope==='future' && row.anchor) {
+                const cut=row.scope==='future'?row.anchor:'';
+                parts=parts.filter(p=>p.cut<cut);
+                parts.push({cut,value:row.value,repeat:row.repeat});
+                for(const [day,patch] of singles)if(day>=cut && (!matches(row,day)||row.value.status==='已取消' && patch.status!=='已完成'))singles.delete(day);
+            }
+        }
+        return {parts,singles};
+    }
+    function instance(e,state,day,rulesOnly=false) {
+        if(!validDate(day))return null;
+        const seg=state.parts.findLast(p=>day>=p.cut);
+        if(!matches(seg,day))return null;
+        const first=e.rows[0];
+        return {...seg.value,date:day,...(!rulesOnly&&state.singles.get(day)),anchor:day,series:true,
+            seriesStart:state.parts[0].value.date,repeat:seg.repeat,id:first.event,annual:false,year:0,
+            rev:e.rev,createdAt:first.at,createdBy:first.by};
+    }
+    function between(e,from,to) {
+        const st=schedule(e), days=new Set(st.singles.keys()), items=[];
+        for(let day=from;day<=to;day=shift(day,1)){
+            days.add(day);
+            if(day===to)break;
+        }
+        for(const day of days){
+            const item=instance(e,st,day);
+            if(item && item.date>=from && item.date<=to)items.push(item);
+        }
+        return items;
+    }
+    function seriesChange(e,c,cmd) {
+        const isSeries=series(e), once=c.scope==='once', all=c.scope==='all';
+        requireValue(typeof cmd.anchor==='string' && c.by==='user' && (all || isSeries && (once || c.scope==='future')), '请在日历选择修改范围');
+        const anchor=cmd.anchor;
+        const old=isSeries?instance(e,schedule(e),anchor,!once):occurrence(e,Number(anchor.slice(0,4)));
+        requireValue(old && (isSeries || old.date===anchor) && (!once || !cmd.repeat),'该次约定已变化，请重新选择');
+        const updated=details({...old,...cmd.value});
+        requireValue(validDate(updated.date) && (all || once || updated.date>=anchor),'请核对开始日期');
+        c.anchor=anchor;
+        if(once) {
+            c.value=Object.fromEntries(fields.filter(k=>updated[k]!==old[k]).map(k=>[k,updated[k]]));
+            if(['timing','time','zone'].some(k=>Object.hasOwn(c.value,k)))for(const k of ['timing','time','zone'])c.value[k]=updated[k];
+            requireValue(Object.keys(c.value).length,'内容没有变化');
+        }else{
+            requireValue(updated.status!=='已完成','完成仅适用于本次');
+            c.value=updated;
+            if(cmd.repeat)c.repeat=rule(cmd.repeat,updated);
+            requireValue(isSeries || e.rows[0].annual || c.repeat,'请选择重复频率');
+        }
+    }
+
+
     function occurrence(e, year, rulesOnly = false) {
+        if(series(e))return instance(e,schedule(e),year,rulesOnly);
         if (!e) return null;
         const rows = e.rows.filter(c => c.scope !== 'undo' && !e.undone.has(c.id));
         const first = rows[0];
@@ -72,6 +168,10 @@
         const needle = name.trim().toLocaleLowerCase();
         const results = [];
         for (const e of index(data,owner).values()) {
+            if(series(e)){
+                results.push(...between(e,from,to).filter(i=>i.title.toLocaleLowerCase().includes(needle)));
+                continue;
+            }
             for (let year = +from.slice(0,4); year <= +to.slice(0,4); year++) {
                 const item = occurrence(e,year);
                 if (item && (!needle || item.title.toLocaleLowerCase().includes(needle)) &&
@@ -86,6 +186,14 @@
         requireValue(needle, '请提供事项名');
         const matches=[];
         for (const e of index(data,owner).values()) {
+            if(series(e)){
+                const st=schedule(e);
+                for(const seg of st.parts.slice().reverse()){
+                    const item=instance(e,st,seg.value.date);
+                    if(item && item.title.toLocaleLowerCase().includes(needle)){matches.push(item);break;}
+                }
+                continue;
+            }
             const start=Math.max(year,e.rows[0].year || 0);
             const years=e.rows[0].annual ? new Set([start,...e.rows.slice().reverse().map(c=>c.year).filter(Boolean)]) : [0];
             for(const y of years) {
@@ -128,12 +236,16 @@
             if (by==='character') {
                 const yr=yearOf(c.value.date) || new Date(at).getUTCFullYear();
                 const exists=[...events.values()].some(event=>{
-                    const item=occurrence(event,yr);
+                    const item=series(event) && c.value.date ? between(event,c.value.date,c.value.date).find(v=>v.title===c.value.title && v.time===c.value.time) : occurrence(event,yr);
                     return item && item.title===c.value.title && item.date===c.value.date && item.time===c.value.time;
                 });
                 requireValue(!exists, '同名同日的安排已经存在，请核对原事项');
             }
             c.annual = cmd.annual === true;
+            if(cmd.repeat){
+                requireValue(!c.annual && (by==='user'||c.confirmedBy==='user') && ['已约定','待确认'].includes(c.value.status),'重复约定须先确认，完成请单独标记本次');
+                c.repeat=rule(cmd.repeat,c.value);
+            }
             c.year = c.annual ? yearOf(c.value.date) : 0;
             requireValue(!c.annual || (c.year && ['生日','纪念日'].includes(c.value.category)), '每年重复需要生日或纪念日及确定日期');
             if (c.annual && ['已完成','已取消'].includes(c.value.status)) {
@@ -145,6 +257,8 @@
             if (cmd.scope === 'undo') {
                 requireValue(c.event === e.rows.at(-1).event && cmd.target === e.rev && !e.undone.has(cmd.target) && e.rows.at(-1).scope !== 'undo', '这次修改已有后续记录，无法直接撤销');
                 c.target = cmd.target;
+            } else if(series(e)||cmd.scope==='all'){
+                seriesChange(e,c,cmd);
             } else {
                 const annual = e.rows[0].annual;
                 requireValue(annual ? ['future','year'].includes(cmd.scope) : cmd.scope === 'single', '请选择正确的修改范围');
@@ -183,7 +297,7 @@
             let e = groups.get(key);
             if (!e) { e = {rows:[],undone:new Set()}; groups.set(key,e); }
             if (c.scope === 'undo') {
-                requireValue(e.rev === c.target && e.rows.at(-1)?.scope !== 'undo', '日历撤销关联无效');
+                requireValue(!c.repeat && !c.anchor && e.rev === c.target && e.rows.at(-1)?.scope !== 'undo', '日历撤销关联无效');
                 e.undone.add(c.target);
             } else {
                 requireValue(c.value && typeof c.value === 'object' && !Array.isArray(c.value) &&
@@ -193,11 +307,19 @@
                         ['shell','growth','letter'].includes(link.kind) && typeof link.id==='string' && link.id), '日历关联无效');
                     requireValue(!e.rows.length && typeof c.annual === 'boolean', '日历创建记录重复');
                     const v = details(c.value);
+                    if(c.repeat){
+                        rule(c.repeat,v);
+                        requireValue(!c.annual && (c.by==='user'||c.confirmedBy==='user') && ['已约定','待确认'].includes(v.status),'重复约定无效');
+                    }
                     if(c.initial) requireValue(c.annual && ['已完成','已取消'].includes(c.initial.status) && typeof c.initial.note==='string' &&
                         c.initial.note.length<=1200 && Object.keys(c.initial).every(k=>['note','status'].includes(k)), '起始年度单次安排无效');
                     requireValue(c.annual ? (validDate(v.date) && c.year === yearOf(v.date) && ['生日','纪念日'].includes(v.category) && ['已约定','待确认'].includes(v.status)) : c.year===0, '日历年度规则无效');
+                } else if(series(e)||c.scope==='all'){
+                    const replay={scope:c.scope,by:c.by};
+                    seriesChange(e,replay,c);
+                    requireValue(sameRule(replay.repeat,c.repeat) && fields.every(k=>replay.value[k]===c.value[k]),'重复约定记录不一致');
                 } else {
-                    requireValue(e.rows.length && !e.undone.has(e.rows[0].id) && (e.rows[0].annual ?
+                    requireValue(!c.repeat && !c.anchor && e.rows.length && !e.undone.has(e.rows[0].id) && (e.rows[0].annual ?
                         ['future','year'].includes(c.scope) && Number.isInteger(c.year) && c.year >= e.rows[0].year && c.year <= 9999 : c.scope === 'single'), '日历修改缺少有效事项');
                     const prev = occurrence(e,c.year,c.scope==='future');
                     requireValue(prev, '日历原记录无效');
@@ -229,12 +351,12 @@
             sources.set(row.id,row.role);
         }
         requireValue(sources.get(source) === 'user' && sources.has(proposal) && sources.has(agreement), '无法核对提议、同意和当前主线消息');
-        requireValue(cmd?.scope === 'create' && cmd.annual === false && Object.keys(cmd).every(k=>['scope','annual','value'].includes(k)) &&
-            cmd.value && Object.keys(cmd.value).every(k=>fields.includes(k)) && cmd.value.status === '已约定', '确认卡仅支持新增单次约定');
+        requireValue(cmd?.scope === 'create' && cmd.annual === false && Object.keys(cmd).every(k=>['scope','annual','value','repeat'].includes(k)) &&
+            cmd.value && Object.keys(cmd.value).every(k=>fields.includes(k)) && cmd.value.status === '已约定', '确认卡仅支持新增约定');
         if (offer.dateSource !== undefined && offer.dateSource !== '') {
             requireValue(validDate(cmd.value.date) && sources.has(offer.dateSource), '日期来源必须对应本候选已核对的原消息');
         }
-        return {scope:'create',annual:false,value:details(cmd.value)};
+        return {scope:'create',annual:false,value:details(cmd.value),...(cmd.repeat?{repeat:rule(cmd.repeat,details(cmd.value))}:{})};
     }
     function validateDecisions(data) {
         if (data.legacySkips !== undefined) {
@@ -266,7 +388,7 @@
                 const change = changes.get(d.changeId);
                 requireValue(change?.owner === d.owner && change.scope === 'create' && change.source === d.source &&
                     change.by === 'character' && change.confirmedBy === 'user' && change.request === requestFor(d.id) &&
-                    !change.annual && fields.every(k=>change.value[k]===d.cmd.value[k]), '日历确认卡与实际写入回执不一致');
+                    !change.annual && sameRule(change.repeat,d.cmd.repeat) && fields.every(k=>change.value[k]===d.cmd.value[k]), '日历确认卡与实际写入回执不一致');
             } else requireValue(d.changeId === undefined, '未写入的日历候选不能带有成功回执');
         }
     }
@@ -395,6 +517,6 @@
     }
     const read = db => transact(db,null,data => data,false);
     const write = (db,owner,cmd,meta={},guard) => transact(db,owner,data => append(data,owner,cmd,meta),true,guard);
-    return {key, statusLabel:s=>s==='待确认'?'未确认':s==='已约定'?'已确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write,
+    return {key, frequencies,repeatLabel,series,rule, statusLabel:s=>s==='待确认'?'未确认':s==='已约定'?'已确认':s, statuses, categories, timings, fields, empty, validDate, shift, details, index, occurrence, query, findByName, append, validate, read, write,
         offer,decide,decisionState,decisionStates,skipLegacy};
 });

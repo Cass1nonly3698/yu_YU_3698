@@ -135,7 +135,7 @@
         const now=Date.now();
         let e=b.entries.find(x=>x.id===a.id);
         if(who.source && ['create','append'].includes(a.op)){
-            need(!b.receipts.some(r=>r.request===JSON.stringify([who.source,'journal-mom'])),'本轮已作妈咪批注，不重复落笔');
+            need(who.manual||!b.receipts.some(r=>r.request===JSON.stringify([who.source,'journal-mom'])),'本轮已作妈咪批注，不重复落笔');
             const measured=b.receipts.find(r=>r.request===JSON.stringify([who.source,'state','','']));
             if(measured?.measurementDay)need(a.day===measured.measurementDay,'日期和本轮已保存的测量不一致');
         }
@@ -216,7 +216,10 @@
             const receipt=receiptFor(b,src,JSON.stringify([src,'journal-text']));
             if(receipt){
                 need(!receipt.undone && e && e.id===receipt.entry && e.day===a.day &&
-                    receipt.rev===e.rev && e.notes.some(n=>n.by==='dad'&&n.id===receipt.note),'原篇已变化，请到手札核对');
+                    e.notes.some(n=>n.by==='dad'&&n.id===receipt.note&&
+                        (receipt.rev===e.rev || who.manual && !n.edited &&
+                        receipt.manual?.key===who.manual.key && receipt.manual.digest===who.manual.digest)),
+                    '原篇已变化，请到手札核对爹地的原留言');
                 Object.assign(e.snapshot,a.patch);
                 receipt.rev=e.rev+1;
             }else need(!e&&!a.id,'请先核对原篇');
@@ -248,6 +251,13 @@
         b.revision++;
         if(request){
             const receipt={request,entry:id};
+            if(who.manual){
+                const origin=who.manual;
+                need(typeof origin.key==='string' && origin.key && /^[0-9a-f]{64}$/.test(origin.digest) &&
+                    origin.role===(a.op==='confirm-measurement'||!mom?'assistant':'user'),'消息来源有变化，请重新打开原消息');
+                receipt.manual={...who.manual};
+                if(mom&&['create','append'].includes(a.op))receipt.annotationNote=(e||b.entries.at(-1)).notes.at(-1).id;
+            }
             if(a.op==='confirm-measurement')receipt.measurementDay=a.day;
             if(a.op==='annotate'){
                 const {start,end}=who.userExcerpt;
