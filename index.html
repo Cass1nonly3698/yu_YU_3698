@@ -55,6 +55,20 @@
       .journal-editor details button {width:100%;margin-top:6px}
       .journal-card-recovery > .journal-editor > button:last-child {background:transparent;color:inherit}
     </style>
+<style>
+#memory-repair{width:min(94vw,580px);max-height:86dvh;overflow:auto;overscroll-behavior:contain;margin:auto;border:none;border-radius:15px;padding:0 16px 18px;background:#fcfbfa;color:#484541;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+#memory-repair::backdrop{background:rgba(25,36,46,.34)}
+#memory-repair header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;background:#fcfbfa;min-height:50px;z-index:1}
+#memory-repair fieldset{min-width:0;border:0;margin:0;padding:0}
+#memory-repair button,#memory-repair summary,#memory-repair .agree{min-height:44px;padding:10px 2px;color:#a65374;cursor:pointer}
+#memory-repair p{margin:8px 0 12px;white-space:pre-wrap;user-select:text;-webkit-user-select:text}
+#memory-repair textarea{display:block;width:100%;line-height:1.55;font-size:16px;margin:6px 0 10px;user-select:text;-webkit-user-select:text;background:white;color:#484541;border:1px solid #ded9d4;padding:9px;border-radius:8px}
+#memory-repair .agree{display:flex;align-items:center;gap:10px}
+#memory-repair input{accent-color:#a65374;flex-shrink:0;width:18px;height:18px}
+#memory-repair .do{width:100%;border-radius:9px;background:#f5e3e9;font-weight:500}
+#memory-repair button:disabled{opacity:.48}
+#memory-repair details{border-bottom:1px solid #eae5e0;padding:4px 0}
+</style>
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -2584,6 +2598,68 @@
 
                 <template v-if="currentCharacter && activeStoryBranchId==='main'">
                     <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="openOldStats">统计旧记忆疑点</button>
+                    <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="showRepair">按清单修复旧记忆</button>
+                    <dialog id="memory-repair" aria-labelledby="repair-title" @cancel.prevent="!reviewState?.busy&&closeRepair()">
+                        <template v-if="reviewState">
+                            <header><strong id="repair-title">核对旧记忆</strong>
+                                <button v-if="!reviewState.busy" type="button" @click="closeRepair">关闭</button>
+                            </header>
+                            <p role="alert" v-if="reviewState.error" style="color:#9a3e47">{{reviewState.error}}</p>
+                            <p v-if="reviewState.busy" role="status">{{reviewState.progress||'正在核对…'}}</p>
+                            <button type="button" v-if="reviewState.busy&&reviewState.pending" @click="repairAction('stop')">停在这里</button>
+                            <fieldset :disabled="reviewState.busy" v-show="!reviewState.busy">
+                                <template v-if="reviewState.stage==='start'">
+                                    <p>粘贴之前核对好的清单。先在本机找出对应的原话，不会发送或改动内容。</p>
+                                    <textarea v-model="reviewState.text" rows="4" aria-label="核对清单" placeholder="在这里粘贴清单"></textarea>
+                                    <button type="button" class="do" @click="repairAction('inspect')">核对来源</button>
+                                </template>
+                                <template v-if="reviewState.stage==='review'">
+                                    <p>找到 {{reviewState.rows.length}} 轮，涉及 {{reviewState.groups.length}} 个压缩组。先看混合交流，删掉梦境、番外里的具体情节，只留主线上说过的话和回应。每轮请删去非主线细节。可以删去一方整段，不用改写原话。</p>
+                                    <details v-for="row in reviewState.rows.filter(r=>r.mixed)" :key="row.n" open>
+                                        <summary>第 {{row.n}} 轮 · {{row.approved?'已核对':'请核对'}}</summary>
+                                        <label>我<textarea rows="4" v-model="row.user" @input="row.approved=false"></textarea></label>
+                                        <label>对方<textarea rows="6" v-model="row.reply" @input="row.approved=false"></textarea></label>
+                                        <label class="agree"><input type="checkbox" v-model="row.approved">只把以上主线内容交给章章</label>
+                                    </details>
+                                    <details>
+                                        <summary>查看其他 {{reviewState.rows.filter(r=>!r.mixed).length}} 轮主线原话</summary>
+                                        <div v-for="row in reviewState.rows.filter(r=>!r.mixed)" :key="row.n">
+                                            <b>第 {{row.n}} 轮</b><p>{{row.user}}</p><p>{{row.reply}}</p>
+                                        </div>
+                                    </details>
+                                    <p>章章会收到上面核准的片段和其余所选轮次的双方原话。整理压缩组时还会用到同组的原有摘要。不会读取番外原文，也不会同步给 Chant。</p>
+                                    <p>使用 {{reviewState.model||'未选择总结模型'}}。将发起 {{reviewState.rows.length+reviewState.groups.length}} 次总结请求，按当前通道计费。请保持页面打开。看完新旧对照再决定是否写入。</p>
+                                    <label class="agree"><input type="checkbox" v-model="reviewState.ready">已核对范围，允许章章生成预览</label>
+                                    <button type="button" class="do" :disabled="!reviewState.ready||reviewState.rows.some(r=>r.mixed&&!r.approved)" @click="repairAction('drafts')">生成修复预览</button>
+                                </template>
+                                <p v-if="reviewState.pending">上次停在「{{reviewState.pending}}」，请求可能已计费。继续会重新请求这一步，已完成的步骤会保留。</p>
+                                <template v-if="reviewState.stage==='resume'">
+                                    <p>已在本机保留 {{reviewState.rows.concat(reviewState.groups).filter(r=>r.draft).length}} 条草稿，旧记忆未变。继续按原设置整理剩余内容。</p>
+                                    <button type="button" class="do" @click="repairAction('drafts')">继续生成预览</button>
+                                </template>
+                                <template v-if="reviewState.stage==='preview'">
+                                    <p>草稿已留在本机。展开查看原摘要和新摘要，关闭后也可以回来核对。</p>
+                                    <details v-for="row in reviewState.rows.concat(reviewState.groups)" :key="row.n||row.label">
+                                        <summary>{{row.n?'第 '+row.n+' 轮':'压缩组 '+row.label}}{{row.mixed?' · 混合交流':''}}</summary>
+                                        <b>原摘要</b><p>{{row.old}}</p><b>新摘要</b><p>{{row.draft}}</p>
+                                    </details>
+                                    <p>提交后会把这 {{reviewState.rows.length}} 条新摘要交给 {{reviewState.vector}} 建立索引，按一次批量请求计入用量。全部核对通过后才一起写入。请先保留完整加密备份。</p>
+                                    <label class="agree"><input type="checkbox" v-model="reviewState.confirmed">新摘要无误，已保留备份</label>
+                                    <button type="button" class="do" :disabled="!reviewState.confirmed" @click="repairAction('apply')">更新记忆和索引</button>
+                                </template>
+                                <template v-if="reviewState.stage==='done'">
+                                    <p>已修复 {{reviewState.total}} 轮，更新 {{reviewState.count}} 个压缩组。索引已核对，原始聊天保持不变。</p>
+                                    <details><summary>需要恢复原摘要？</summary>
+                                        <p>本机保留了修复前的压缩组。只在相关记录没有后续改动时才能撤销。本次请求产生的费用无法撤回。</p>
+                                        <label class="agree"><input type="checkbox" v-model="reviewState.undo">恢复为整理前的版本</label>
+                                        <button type="button" :disabled="!reviewState.undo" @click="repairAction('undo')">撤销本次修复</button>
+                                    </details>
+                                </template>
+                                <p v-if="reviewState.stage==='undone'">已恢复修复前的摘要、压缩组及索引。</p>
+                            </fieldset>
+                        </template>
+                    </dialog>
+
                     <dialog id="old-summary-stats" aria-labelledby="old-summary-label" @close="closeOldStats"
                         style="width:min(92vw,520px);max-height:85dvh;margin:auto;border:none;border-radius:16px;padding:18px;background:white;color:#293e50">
                         <h2 id="old-summary-label" class="font-semibold">旧记忆疑点</h2>

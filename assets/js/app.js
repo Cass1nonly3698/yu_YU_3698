@@ -6613,7 +6613,7 @@ const app = createApp({
             }
         };
 
-        const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel(), onDispatch) => {
+        const requestMemoryEmbeddings = async (inputs, signal, model = getMemoryEmbeddingModel(), onDispatch, verifyOrder = false) => {
             if (!settings.apiUrl || !settings.apiKey) throw new Error('请先配置 API 地址和 Key');
             if (!model) throw new Error('请先选择向量模型');
 
@@ -6633,6 +6633,7 @@ const app = createApp({
             });
             const rows = Array.isArray(data.data) ? [...data.data] : [];
             rows.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+            if (verifyOrder && rows.some((row,index)=>row.index!==index)) throw Error('索引顺序无法核实');
             const vectors = rows.map(row => normalizeEmbedding(row.embedding));
 
             if (signal?.aborted) {
@@ -6660,7 +6661,7 @@ const app = createApp({
             const turnsByNumber = new Map(snapshot.turns.map(turn => [turn.turn, turn]));
             return sources.filter(canIndexMainlineSummary).map(memory => {
                 // Indexed dialogue memories use only the local interaction, including after reload or recompression.
-                if (memory.worldDiscussion) return { memory, sourceUserText:memory.sourceUserText || '' };
+                if (memory.worldDiscussion || memory.reviewedSummaryOnly === true) return { memory, sourceUserText:memory.sourceUserText || '' };
                 const inputs = (memory.sourceUserIds || []).map(id => messagesById.get(id))
                     .filter(message => message?.role === 'user').map(message => String(message.content || ''));
                 const turn = turnsByNumber.get(Number(memory.turn));
@@ -6691,7 +6692,7 @@ const app = createApp({
                 if (batch.some(job => !job.memory.worldDiscussion && !job.sourceUserText.trim())) {
                     throw new Error('部分总结找不到用户原输入，无法生成坐标，请重新补录对应对话');
                 }
-                const vectors = await requestMemoryEmbeddings(batch.map(job => job.memory.worldDiscussion ? job.memory.summary : buildSummaryEmbeddingText({
+                const vectors = await requestMemoryEmbeddings(batch.map(job => (job.memory.worldDiscussion || job.memory.reviewedSummaryOnly === true) ? job.memory.summary : buildSummaryEmbeddingText({
                     ...job.memory, sourceUserText: job.sourceUserText
                 })), signal, model);
                 if (!isCurrent()) return;
@@ -10391,6 +10392,96 @@ const app = createApp({
                 );
             }
         });
+        // Deliberately separate from normal summary patrol and Chant snapshot creation.
+        const reviewState=ref(null);
+        let reviewSession=null;
+        const closeRepair=()=>{
+            reviewSession?.close();
+            reviewSession=null;
+            reviewState.value=null;
+            document.getElementById('memory-repair')?.close();
+        };
+        watch([currentView,activeStoryBranchId,storyBranchSwitching,switchingCharacterIndex,
+            ()=>currentCharacter.value?.uuid],closeRepair);
+        async function showRepair(){
+            const dialog=document.getElementById('memory-repair');
+            if(!dialog||reviewState.value)return;
+            const owner=currentCharacter.value?.uuid,epoch=_classicExtractionEpoch;
+            const model=String(memorySettings.classicModel||'').trim(),vector=getMemoryEmbeddingModel(),api=settings.apiUrl;
+            const config=JSON.stringify([model,vector,api]);
+            const ui=reactive({stage:'start',busy:true,progress:'正在查看本机进度…',text:'',error:'',model,vector,
+                confirmed:false,undo:false,rows:[],groups:[]});
+            reviewState.value=ui;
+            dialog.showModal();
+            const guard=()=>{
+                if(!owner||reviewState.value!==ui||!dialog.open||currentView.value!=='memory'
+                    ||epoch!==_classicExtractionEpoch||owner!==currentCharacter.value?.uuid
+                    ||owner!==getCurrentStoryBranchScopeId()||activeStoryBranchId.value!=='main'
+                    ||switchingCharacterIndex.value!==-1||storyBranchSwitching.value||!_classicMemoriesLoaded
+                    ||isConversationBusy.value||isClassicBatchExtracting.value||retryingClassicMemoryId.value
+                    ||_classicSummaryInFlightKeys.size||window.RPHubStorage?.writesArePaused?.()
+                    ||localStorage.getItem('rp_hub_full_backup_pending_v1')||settings.apiUrl!==api
+                    ||getMemoryEmbeddingModel()!==vector||String(memorySettings.classicModel||'').trim()!==model)
+                    throw Error('busy');
+            };
+            const ctx={owner,model,vector,api,config,guard,db:getMainDb,names:[user.name,currentCharacter.value?.name],
+                history:()=>chatHistory.value,memories:()=>classicMemories.value,
+                normal:prepareClassicMemoriesForRuntime,turns:h=>buildConversationTurnSnapshot(h).turns,visible:visibleMemoryText,
+                canPay(){
+                    guard();
+                    if(!memorySettings.enabled||memorySettings.mode!==MEMORY_MODE_ENHANCED||!model||!vector||!api||!settings.apiKey)
+                        throw Error('settings');
+                },
+                async complete(messages,signal){
+                    guard();
+                    const result=await requestTrackedChatCompletion({model,messages,temperature:0.2,stream:false,maxAttempts:1,signal},'summary');
+                    const clean=parseCot(result.content||'');
+                    return {text:clean.main,finish:result.finishReason,tools:!!result.toolCalls?.length||!!clean.closingTags};
+                },
+                async embed(texts,signal){
+                    guard();
+                    const vectors=await requestMemoryEmbeddings(texts,signal,vector,undefined,true);
+                    return vectors.map(quantizeEmbeddingForStorage);
+                },
+                verify(groups,plan){
+                    const leaves=getSummarySources(groups);
+                    const dims=new Set();
+                    for(const {n} of plan){
+                        const matches=leaves.filter(m=>Number(m.turn)===n);
+                        const m=matches[0];
+                        if(matches.length!==1||!canIndexMainlineSummary(m)||!hasCurrentSummaryEmbedding(m))throw Error('index');
+                        const vector=getSummaryEmbedding(m);
+                        if(!(cosineSimilarity(vector,vector)>0.999))throw Error('vector');
+                        dims.add(vector.length);
+                    }
+                    if(dims.size!==1)throw Error('dimensions');
+                    const existing=getSummarySources(classicMemories.value).find(m=>canIndexMainlineSummary(m)&&hasCurrentSummaryEmbedding(m));
+                    if(existing&&!dims.has(getSummaryEmbedding(existing).length))throw Error('dimensions');
+                },
+                reflect(groups){
+                    if(currentCharacter.value?.uuid!==owner||owner!==getCurrentStoryBranchScopeId()||activeStoryBranchId.value!=='main')return;
+                    const patch=prepareClassicMemoriesForRuntime(groups);
+                    classicMemories.value=classicMemories.value.map(m=>patch.find(x=>x.id===m.id)||m);
+                }
+            };
+            try{
+                const mod=await import('./dialogue-repair.js?v=review-1');
+                guard();
+                ui.busy=false;ui.progress='';
+                reviewSession=mod.create(ctx,ui);
+                await reviewSession.action('open');
+            }catch{
+                ui.busy=false;ui.progress='';ui.error='暂时打不开，请等主线空闲后联网重试。';
+            }
+        }
+        async function repairAction(task){
+            if(task==='stop'){reviewSession?.stop();return}
+            document.getElementById('memory-repair')?.scrollTo(0,0);
+            await reviewSession?.action(task);
+            document.getElementById('memory-repair')?.scrollTo(0,0);
+        }
+
+
         const dialogueReviewOpen = ref(false);
         const oldStats=ref(''), oldStatsStatus=ref('');
         let oldStatsGeneration=0;
@@ -11013,6 +11104,7 @@ const app = createApp({
             toggleAutoImageGen, setWorldInfoEnabled, handleGeneratedImageReroll,
             quotaValue, quotaLoading, quotaError,
             // Memory System Exports
+            reviewState, showRepair, closeRepair, repairAction,
             dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, openOldStats, closeOldStats, copyOldStats,
             classicMemoryPage, classicMemoryPageCount, memorySettings, retryingClassicMemoryId, retryClassicMemory,
             isActiveBatchExtracting: isClassicBatchExtracting,
