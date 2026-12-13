@@ -105,10 +105,47 @@ function person(who,link=true){const mine=who==='self';return '<'+(link?'button'
 function welcome(){
  return stored('introduced',false)?'':'<aside class="welcome"><strong>随时随地，和老公聊天。</strong><p>在岸上聊过的事，发微信时也记得；微信里聊过的话，回到家还能接着聊。</p><button class="primary" data-go="memory">了解聊天同步</button> <button id="later">先聊聊</button></aside>';
 }
-function imageField(id,label){
- return '<label class="field">'+label+'<input id="'+id+'" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>';
+let profileEdited=false;
+page.addEventListener('input',e=>{if(['myName','mySignature'].includes(e.target.id))profileEdited=true});
+const photoDraft=new Map();
+function clearPhotoDraft(){
+ for(const item of photoDraft.values())if(item.url)URL.revokeObjectURL(item.url);
+ photoDraft.clear();
 }
-function imageChange(id){const file=el(id).files[0];return file?{[id]:file}:{}}
+function imageField(id,label){
+ return '<label class="field photo-field">'+label+'<span class="profile-picture preview-'+id+'"></span><span class="photo-label">选择图片</span><input id="'+id+'" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>';
+}
+page.addEventListener('change',e=>{
+ const input=e.target,file=input.files?.[0];if(!file||!input.closest('.photo-field'))return;
+ if(!file.size||file.size>8*1024*1024||!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)){
+   input.value='';say('请选择 8 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。','alert');return;
+ }
+ const k=input.id,previous=photoDraft.get(k);
+ if(previous?.url)URL.revokeObjectURL(previous.url);
+ const item={url:URL.createObjectURL(file),bytes:file.arrayBuffer().then(data=>new Blob([data],{type:file.type})).catch(()=>null)};
+ photoDraft.set(k,item);
+ input.closest('label').querySelector('.profile-picture').style.backgroundImage='url("'+item.url+'")';
+ input.closest('label').querySelector('.photo-label').textContent='重新选择';
+});
+async function saveDetails(b,patch,fields){
+ if(b.disabled)return;
+ const stamp=epoch,controls=[...page.querySelectorAll('input,button')];
+ for(const c of controls)c.disabled=true;
+ try{
+   for(const k of fields){
+     const entry=photoDraft.get(k);
+     if(entry){
+       patch[k]=await entry.bytes;
+       if(!patch[k])throw Error('这张照片没能读取，请重新选一下。');
+     }
+   }
+   if(stamp!==epoch)return;
+   await ChantProfile.save(patch);
+   if(stamp!==epoch)return;
+   if(view==='contact'){name=el('remark').value.trim()||'祁煜';cache('remark',name)}
+   render(page.scrollTop);say('资料已保存');
+ }finally{for(const c of controls)c.disabled=false}
+}
 function screen(){
  switch(view){
  case 'messages':return welcome()+'<div class="pad" style="padding:14px 20px"><label class="search">'+icon('search')+'<input id="filter" type="search" aria-label="搜索会话" placeholder="搜索会话" value="'+esc(filter)+'"></label></div><div id="rows">'+listBody()+'</div>';
@@ -120,7 +157,7 @@ function screen(){
  case 'group':return GroupChat.transcript(target);
  case 'groupInfo':return GroupChat.info(target);
  case 'groupArchive':return GroupChat.supplement(target);
- case 'model':return '<div class="panel"><p>模型与费用由家庭的专用通道管理。</p></div>';
+ case 'model':return '<div class="panel" id="chantModels">正在读取设置…</div>';
  case 'backup':return '<button class="setting" id="socialVault">'+icon('archive')+'<span>完整加密备份</span>'+arrow+'</button>'+row('memory','聊天同步与隐私','leaf')+'<div class="panel"><h2>这台设备上的资料</h2><p class="caption">从这里备份时，会先取齐当前会话。微信原文、已保存的图片和个人资料会一起加密。</p></div>';
  case 'archive':return '<div class="panel"><p class="caption">从岸的主线里，选一段已经发出去的微信。</p><label class="field">原聊天<select id="sourcePair"></select></label><label class="field">发送人<select id="sourceAuthor"><option value="user">'+esc(ChantProfile.current.nickname)+'</option><option value="assistant">'+esc(name)+'</option></select></label><p id="sourceText" class="archive-original"></p><label>要补存的原话<textarea id="sourceQuote" rows="3"></textarea></label><button class="primary" id="saveQuote">补存这段微信</button></div>';
  case 'memoryDetails':return detailScreen();
@@ -132,12 +169,12 @@ let sourcePairs=[],threadRequest=0;
 function switchControl(id,label,on){
  return '<label class="field">'+label+'<input class="slide" type="checkbox" role="switch" id="'+id+'" '+(on?'checked':'')+'></label>';
 }
-const incomingScope='岸 → Chant：主线对话模型可看到群名和群成员称呼，用于归档已发出的微信。后台使用已授权的生活摘记，每份有效期 72 小时。两个方向都开启时，在岸内发微信也可带上本次命中的一段本机微信摘要。';
+const incomingScope='岸 → Chant：主线对话模型可看到群名和群成员称呼，用于归档已发出的微信。后台仅供祁煜使用近 72 小时内最多 8 条获准的生活摘记。新对话只同步日常主题和明确的近况，不发原话。两个方向都开启时，在岸内发微信也可带上本次命中的一段本机微信摘要。';
 const outgoingScope='Chant → 岸：获准后，文字、模拟语音文字、虚构地点和对应回复可在本机按整段微信整理长期记忆。共享开启后获准的微信摘记。主线每次读取近 72 小时内最近 8 条，每条最多取开头 360 个字，附发送人和时间。';
 function detailScreen(){
  const g=sharingState;
  return '<div class="panel"><h2>哪些话会被同步？</h2><p>'+incomingScope+'</p><p>'+outgoingScope+'</p><p>暂停会停止使用和新增同步内容。分别关闭一个方向，会清除该方向的同步副本。原聊天会保留；已经发给模型的内容无法收回，已经形成的记忆需另行处理。</p></div>'+section('可同步的摘记')+
-   '<div class="panel">'+(g?.snapshot?'<p>岸 · '+esc(g.snapshot)+'</p>':'')+memoryItems.map(m=>'<p>微信 · '+esc(m.author==='user'?ChantProfile.current.nickname:name)+' · '+esc(m.text)+'</p>').join('')+
+   '<div class="panel">'+(g?.snapshot?'<p>岸 · '+esc(JSON.parse(g.snapshot).map(r=>r.excerpt).join(' · '))+'</p>':'')+memoryItems.map(m=>'<p>微信 · '+esc(m.author==='user'?ChantProfile.current.nickname:name)+' · '+esc(m.text)+'</p>').join('')+
    (!g?.snapshot&&!memoryItems.length?'目前没有摘记。':'')+'</div><button class="setting" id="clearMemory">清除同步副本</button>';
 }
 function sourceText(){
@@ -183,7 +220,51 @@ function clearSentDraft(id,kind,text){
  localStorage.removeItem(k);
  if(view==='chat'&&target===id&&composeKind===kind)setComposeKind('text');
 }
+async function loadModels(){
+ const box=el('chantModels');if(!box)return;
+ try{
+   const config=await request('model');
+   if(!box.isConnected)return;
+   box.innerHTML='<label class="field">祁煜的模型<select id="modelChoice">'+
+    config.options.map(o=>'<option value="'+esc(o.key)+'" '+(config.current===o.key?'selected':'')+'>'+esc(o.key)+' · '+esc(o.price)+' 小饼干／次</option>').join('')+'</select></label>'+
+    '<p class="caption">用于私聊、主动消息和祁煜的朋友圈，不改变岸、章章或其他朋友的模型。</p>'+
+    '<p class="caption">祁煜和章章共用小饼干，其他朋友用橘子。主动来信即使决定不发，也会用掉一次。</p>'+
+    (config.wallets?['cookie','orange'].map(k=>'<div class="budgetPair">'+['day','total'].map(t=>
+       '<label class="field">'+(t==='day'?'每天':'每月')+' · '+(k==='cookie'?'小饼干':'橘子')+
+       '<input type="text" inputmode="decimal" data-wallet="'+k+'" data-period="'+t+'" value="'+esc(config.wallets[k][t]/1000)+'"></label>').join('')+'</div>').join('')+
+       '<p class="caption">按北京时间计算。改额度不会清零已用金额，剩余额度不足时暂停付费请求。</p>':'')+
+    '<button class="primary" id="chooseModel" disabled>保存设置</button>';
+   const pick=el('modelChoice'),save=el('chooseModel'),inputs=[...box.querySelectorAll('[data-wallet]')];
+   const changed=()=>{save.disabled=pick.value===config.current&&!inputs.some(i=>i.value!==i.defaultValue)};
+   pick.onchange=changed;
+   inputs.forEach(i=>i.oninput=changed);
+   save.onclick=async()=>{
+     if(save.disabled)return;
+     const data={model:pick.value,previous:config.current};
+     if(inputs.some(i=>i.value!==i.defaultValue)){
+       data.rev=config.rev;
+       const w=data.wallets={cookie:{},orange:{}};
+       for(const i of inputs){
+         const {wallet:k,period:t}=i.dataset,v=i.value.trim();
+         if(!/^\d{1,7}(?:\.\d{1,3})?$/.test(v)||+v<=0||+v>1000000){say('请输入正数，最多保留三位小数。','alert');i.focus();return}
+         w[k][t]=Math.round(+v*1000);
+         if(w[k][t]>config.wallets[k][t])data.increase=true;
+       }
+       if(Object.values(w).some(v=>v.day>v.total))return say('每月额度不能低于每天的额度。','alert');
+       if(data.increase&&!confirm('要提高可用额度吗？按每天／每月计算，小饼干 '+w.cookie.day/1000+'／'+w.cookie.total/1000+'，橘子 '+w.orange.day/1000+'／'+w.orange.total/1000+'。保存后立即生效。'))return;
+     }
+     pick.disabled=save.disabled=true;inputs.forEach(i=>i.disabled=true);
+     try{
+       const result=await request('model',data);
+       if(box.isConnected){say('已保存，下一次会用 '+result.current+'。');await loadModels()}
+     }catch{
+       if(box.isConnected){say('还没确认是否保存成功，已重新读取设置。','alert');return loadModels()}
+     }
+   };
+ }catch{box.innerHTML='暂时读不到模型设置，请联网后重新进入。'}
+}
 function render(top){
+ clearPhotoDraft();
  if(el('chatMenu').open)el('chatMenu').close();
  ++epoch;++playing;threadData=null;el('tray').hidden=true;el('latest').hidden=true;el('notice').hidden=true;
  const chat=view==='chat';el('composer').hidden=!chat;el('composeType').hidden=true;page.classList.toggle('chant-conversation',chat||view==='group');tabs.hidden=!primary.includes(view);
@@ -194,6 +275,7 @@ function render(top){
  el('action').toggleAttribute('data-publish',publish);
  if(publish){el('action').textContent='发表';el('action').setAttribute('aria-label','发表');el('action').title='发表'}
  paintTabs();page.innerHTML=screen();page.scrollTop=top??0;
+ if(view==='model')loadModels();
  if(view==='group'||view==='messages')GroupChat.refresh().catch(()=>say('群聊档案暂时打不开，请重新进入。','alert'));
  if(view==='archive'||view==='groupArchive')loadSources().catch(()=>say('取不到原聊天，稍后再打开试试。'));
  if(chat){setComposeKind(stored('compose-kind:'+target,'text'));const saved=!connection&&stored('thread:'+target,null);if(saved)paintThread(saved,top);refreshThread(top).catch(e=>say(e.message,'alert'));}
@@ -455,11 +537,15 @@ async function click(e){
  case 'emote':return tray('emoji');case 'more':return tray('more');case 'latest':return bottom();case 'pull':el('tray').hidden=true;return sync();
  case 'saveProfile':{
    const nickname=el('myName').value.trim();if(!nickname)throw Error('给自己留一个昵称吧。');
-   await ChantProfile.save({nickname,signature:el('mySignature').value,...imageChange('selfAvatar'),...imageChange('cover')});
-   render(page.scrollTop);say('资料已保存');return;
+   return saveDetails(b,{nickname,signature:el('mySignature').value},['selfAvatar','cover']);
  }
- case 'resetWallpaper':await ChantProfile.save({wallpaper:null});el('wallpaper').value='';b.hidden=true;say('已恢复默认聊天背景');return;
- case 'saveRemark':await ChantProfile.save({...imageChange('qiAvatar'),...imageChange('wallpaper')});name=el('remark').value.trim()||'祁煜';cache('remark',name);render();say('资料已保存');return;
+ case 'resetWallpaper':{
+   await ChantProfile.save({wallpaper:null});const draft=photoDraft.get('wallpaper');
+   if(draft)URL.revokeObjectURL(draft.url);photoDraft.delete('wallpaper');
+   el('wallpaper').closest('label').outerHTML=imageField('wallpaper','聊天背景');
+   b.hidden=true;say('已恢复默认聊天背景');return;
+ }
+ case 'saveRemark':return saveDetails(b,{},['qiAvatar','wallpaper']);
  case 'save':b.disabled=true;try{await savePrefs()}finally{b.disabled=false}return;
  }}
 el('chatMenu').addEventListener('click',e=>{const r=el('chatMenu').getBoundingClientRect();if(e.target===el('chatMenu')&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))el('chatMenu').close()});
@@ -490,7 +576,13 @@ el('mediaDialog').addEventListener('change',e=>{if(e.target.id==='seePhoto')el('
 }});
 Moments.init();
 ChantMedia.load().then(()=>{if(view==='chat'&&threadData){const data=threadData;threadData=null;paintThread(data,page.scrollTop)}if(view==='stickers')render()}).catch(()=>say('本机图片暂时打不开，请重新进入。'));
-ChantProfile.load().then(()=>{if(['moments','me','self','contact'].includes(view))render(page.scrollTop)}).catch(()=>say('暂时读不到本机资料，可稍后重新打开。'));
+ChantProfile.load().then(failed=>{
+ if(['moments','me'].includes(view))render(page.scrollTop);
+ if(view==='self'&&!profileEdited){
+   el('myName').value=ChantProfile.current.nickname;el('mySignature').value=ChantProfile.current.signature;
+ }
+ if(failed.length)say('有图片没能打开，其他资料已保留。可在个人资料中重新选择。','alert');
+}).catch(()=>say('暂时读不到本机资料，可稍后重新打开。'));
 render();
 const direct=new URLSearchParams(location.search).get('letter');if(direct){anchor=direct;go('chat','qi');}
 syncClock().catch(()=>{});

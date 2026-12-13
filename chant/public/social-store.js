@@ -105,7 +105,7 @@ const ChantSocial = (() => {
      const p=s.posts.find(p=>p.id===post);
      if(!p||!visible(s,p,'self')||!visible(s,p,c.author)||c.author==='self'||
         (c.author!=='qi'&&!s.profiles.find(a=>a.id===c.author)?.comment)||
-        p.comments.some(old=>old.id===c.id)||(c.reply&&!p.comments.some(old=>old.id===c.reply)))continue;
+        p.comments.some(old=>old.id===c.id||(!c.reply&&!old.reply&&old.author===c.author&&p.author==='self'))||(c.reply&&!p.comments.some(old=>old.id===c.reply)))continue;
      retain(c.sticker);p.comments.push(c);
     }
    }

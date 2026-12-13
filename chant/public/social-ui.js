@@ -18,6 +18,34 @@ const Moments=(()=>{
  }
  function face(id){return '<button class="face-link" data-person="'+esc(id)+'" aria-label="'+esc(display(id))+'的资料">'+portrait(id)+'</button>'}
  function photo(id,label){return '<button class="moment-photo" data-photo-id="'+esc(id)+'"><img alt="'+label+'" src="'+imageURL(store.image(id))+'"></button>'}
+ const filling=new Set();
+ function remaining(p){
+   return p.author==='self'&&active&&(p.viewers||[]).some(id=>id!=='suisui'&&(id==='qi'||store.person(id)?.comment)&&!p.comments.some(c=>c.author===id&&!c.reply));
+ }
+ async function fillComments(id){
+   if(filling.has(id))return;
+   filling.add(id);
+   try{
+     await socialWork;
+     const p=store.feed().find(v=>v.id===id);
+     if(!p||!remaining(p))return;
+     const source=JSON.stringify([p.id,p.text,[...p.viewers].sort(),p.place||'',!!p.photos.length]);
+     const digest=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source)))))
+       .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+     const preview=await socialRequest({op:'preview',id,digest});
+     if(!preview)return;
+     if(!preview.count){say('大家都已留言。');return}
+     if(!['moments','friend'].includes(view)||!store.feed().some(v=>v.id===id))return;
+     const cost=[preview.cookie&&preview.cookie+' 小饼干',preview.orange&&preview.orange+' 橘子'].filter(Boolean).join('、');
+     if(!confirm('请还没留言的 '+preview.count+' 位朋友来评论？这次最多使用 '+cost+'。已有评论会保留。'))return;
+     say('正在等大家的回复…');
+     await socialRequest({op:'fill',id,digest,stamp:preview.stamp});
+     const latest=store.feed().find(v=>v.id===id);
+     if(latest&&!remaining(latest))say('评论已补齐。');
+   }catch(e){
+     say(e.status===409?'动态或评论有变化，请同步后再看看。':'暂时没能确认结果，请重新打开朋友圈查看。','alert');
+   }finally{filling.delete(id)}
+ }
  function story(p){
   const comments=p.comments.map(c=>{
    const to=p.comments.find(other=>other.id===c.reply);
@@ -30,6 +58,7 @@ const Moments=(()=>{
    (p.photos.length?'<div class="moment-photos '+(p.photos.length===1?'single':'')+'">'+p.photos.map((id,i)=>photo(id,'动态照片 '+(i+1))).join('')+'</div>':'')+
    (p.place?'<p class="moment-place">'+icon('mapPin')+esc(p.place)+'</p>':'')+
    '<div class="moment-foot"><time>'+esc(date(p.at,true))+'</time>'+(p.author==='self'?'<button data-drop="'+esc(p.id)+'">删除</button>':'')+
+   (remaining(p)?'<button class="fill-comments" data-fill="'+esc(p.id)+'">补齐评论</button>':'')+
    '<button class="like" aria-label="'+(liked?'取消赞':'赞')+'" aria-pressed="'+liked+'" data-like="'+esc(p.id)+'">'+icon('heart')+'</button><button aria-label="评论" data-respond="'+esc(p.id)+'">'+icon('messages')+'</button></div>'+
    (p.likes.length||comments?'<div class="reactions">'+(p.likes.length?'<div class="likes">♡ '+p.likes.map(a=>esc(display(a))).join('、')+'</div>':'')+comments+'</div>':'')+'</div></article>';
  }
@@ -41,7 +70,7 @@ const Moments=(()=>{
  function profile(id){
   const p=store.person(id);
   const signature=p?.signature||(id==='self'?ChantProfile.current.signature:stored('qiSignature',''));
-  return (p?.cover?'<img class="profile-cover" alt="朋友圈封面" src="'+imageURL(p.cover)+'">':'')+
+  return (id==='self'?'<div class="my-profile-cover"></div>':p?.cover?'<img class="profile-cover" alt="朋友圈封面" src="'+imageURL(p.cover)+'">':'')+
    '<div class="friend-card">'+portrait(id)+'<div><h2>'+esc(display(id))+'</h2>'+(p?'<small>'+esc(p.nickname)+(p.handle?' · '+esc(p.handle):'')+'</small>':'')+
    (signature?'<p>'+esc(signature)+'</p>':'')+'</div></div>'+
    (p?'<details class="edit-remark"><summary>设置备注</summary><label>我的备注 <input id="friendRemark" maxlength="48" value="'+esc(p.remark)+'"></label><button data-remark="'+esc(id)+'">保存</button></details>':'')+
@@ -80,27 +109,32 @@ const Moments=(()=>{
  }
  const active=!!parent.ChantConnection;
  let socialWork=Promise.resolve();
+  async function socialRequest(body){
+   if(parent.ChantConnection&&body.op==='foreground')body={...body,calendar:await parent.ChantConnection.calendar()};
+   const res=await (parent.ChantConnection?.request||fetch.bind(window))('/chant-social/events',{method:'POST',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(res.status===409)throw Object.assign(Error(),{status:409});
+   if(res.status===400){say('这条内容已留在本机，这次没有生成互动。','alert');return}
+   if(!res.ok)throw Error('朋友圈暂时连不上。请回到朋友圈再看一次。');
+   const response=await res.json();await store.receive(response.results);if(['moments','friend'].includes(view))refresh();
+   if(response.notice==='deferred')say('今天的次数或额度不够了，恢复后再打开朋友圈会继续。');
+   else if(response.notice==='incomplete')say('还有朋友没能留言，想继续时可点「补齐评论」。');
+   else if(response.notice==='busy')say('大家还在回复中，稍后再看。');
+   else if(response.waiting)say('这次互动还没有回音。你的原文已经保存。');
+   else if(response.notice==='limit')say('内容已保存。这次互动的次数或预算已用完。');
+   else if(response.notice==='unpriced')say('内容已保存。确认通道价格后才能生成互动。');
+   else if(response.notice==='size')say('内容已保存。这段对话较长，这次先不生成互动。');
+   return response.preview;
+ }
  function syncSocial(event){
   if(!active)return;
-  // Only submit a newly created action in the isolated preview. Reading old posts never enqueues them.
+  // Only new, explicit actions go in the outbox. A paid fill is never queued for replay.
   const out=key('social-outbox:');
   const ticket=event.op==='foreground'?'':out+(event.id||event.post)+':'+event.op;
   if(ticket){
    // Keep only local references. Reconstruct the text and current audience after reopening.
    const {op,id,post,at}=event;
    localStorage.setItem(ticket,JSON.stringify({op,id,post,at}));
-  }
-  async function send(body){
-   if(parent.ChantConnection&&body.op==='foreground')body={...body,calendar:await parent.ChantConnection.calendar()};
-   const res=await (parent.ChantConnection?.request||fetch.bind(window))('/chant-social/events',{method:'POST',cache:'no-store',redirect:'error',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-   if(res.status===400){say('这条内容已留在本机，这次没有生成互动。','alert');return}
-   if(!res.ok)throw Error('朋友圈暂时连不上。请回到朋友圈再看一次。');
-   const response=await res.json();await store.receive(response.results);if(['moments','friend'].includes(view))refresh();
-   if(response.waiting)say('这次互动还没有回音。你的原文已经保存。');
-   else if(response.notice==='limit')say('内容已保存。这次互动的次数或预算已用完。');
-   else if(response.notice==='unpriced')say('内容已保存。确认通道价格后才能生成互动。');
-   else if(response.notice==='size')say('内容已保存。这段对话较长，这次先不生成互动。');
   }
   socialWork=socialWork.then(async()=>{
    await store.load();
@@ -115,10 +149,10 @@ const Moments=(()=>{
      if(c)body={...job,parent:c.reply,text:c.text,hasSticker:!!c.sticker};
     }
     if(job.op==='delete')body=job;
-    if(body && (body.text||'').length<=4000)await send(body);
+    if(body && (body.text||'').length<=4000)await socialRequest(body);
     localStorage.removeItem(id);
    }
-   if(event.op==='foreground')await send(event);
+   if(event.op==='foreground')await socialRequest(event);
   }).catch(()=>say('互动暂时没同步。回到朋友圈可以再看看。','alert'));
  }
  function refresh(){if(['moments','friend','friends','publish'].includes(view))render(page.scrollTop)}
@@ -155,6 +189,7 @@ const Moments=(()=>{
   d.photos.push(...added);if(view==='publish'&&d===postDraft)refresh();
  }
  async function click(b){
+  if(b.dataset.fill){await fillComments(b.dataset.fill);return true}
   if(b.hasAttribute('data-edit-place')){editPlace();return true}
   if(b.matches('[data-use-place],[data-clear-place],[data-set-place]')){
    const place=b.hasAttribute('data-clear-place')?'':b.hasAttribute('data-use-place')?b.textContent:el('placeName').value.trim();
