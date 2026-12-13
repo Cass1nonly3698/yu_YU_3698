@@ -42,6 +42,19 @@
     <link rel="stylesheet" href="assets/css/couple-calendar.css?v=6">
 <link rel="stylesheet" href="assets/css/weather-meter.css?v=1">
 <link rel="stylesheet" href="./chant/public/bridge.css"><script src="./assets/js/chant-history.js"></script><script src="./assets/js/chant-long-memory.js"></script><script src="./assets/js/chant-groups.js"></script><script src="./assets/js/chant-archive.js"></script><meta name="chant-service" content="https://chant.ourshore.love"><script src="./assets/js/chant-connection.js?v=20261213c"></script><script src="./assets/js/chant-bridge.js"></script>
+    <style>
+      .journal-card-recovery > .cal-receipt.journal-editor {gap:8px;grid-template-columns:minmax(0,1fr)}
+      .journal-editor textarea,.journal-editor select,.journal-editor input {font-size:16px;color:#293e50;background:#fff;min-width:0;max-width:100%;border-radius:7px;padding:6px 8px}
+      .journal-editor textarea {display:block;margin-top:4px}
+      .journal-editor details label,.journal-editor > label:has(select),.journal-editor > label:has(input) {display:flex;align-items:center;justify-content:space-between;gap:6px;margin:4px 0}
+      .journal-editor details small {display:block;line-height:1.6;margin:4px 0 8px}
+      .journal-editor details input {width:47%}
+      .journal-editor details summary {cursor:pointer;line-height:40px}
+      .journal-editor [role=status]:empty {display:none}
+      .journal-card-recovery > .journal-editor button {text-decoration:none;padding:6px 10px;text-align:center;border-radius:8px;background:#fff;color:#365870}
+      .journal-editor details button {width:100%;margin-top:6px}
+      .journal-card-recovery > .journal-editor > button:last-child {background:transparent;color:inherit}
+    </style>
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
     <svg aria-hidden="true" style="display: none">
@@ -1001,8 +1014,16 @@
                                                 class="ui-template-message-block ui-template-message-block-bottom">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
+                                            <div v-if="msg.responseError" class="response-error-text px-4 py-3"
+                                                :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
+                                                role="alert">{{ msg.responseError }}</div>
+                                        </div>
+                                    </div>
+
+                                    <div v-if="activeStoryBranchId==='main' && msg.role==='assistant' && !msg.isEditing_Message">
+                                        <p v-if="journalIssue?.index===index && journalIssue.id===msg.id" role="status" class="text-xs px-3 py-2">{{journalIssue.message}}</p>
                                             <div v-if="journalInline(msg) && cardPair(msg,index)" class="cal-receipts journal-card-recovery">
-                                                <article v-if="journalCardPicker?.id===msg.id" class="cal-receipt">
+                                                <article v-if="journalCardPicker?.id===msg.id" class="cal-receipt journal-editor">
                                                     <label>长按选取爹地的留言
                                                         <textarea readonly rows="5" class="w-full" aria-label="卡片原文（可选取）" :value="journalCardPicker.plain"
                                                             style="user-select:text;-webkit-user-select:text;font-size:16px" :data-journal-source="msg.id"
@@ -1028,7 +1049,7 @@
                                                         <button type="button" :disabled="journalCardPicker.saving" @click="saveCardMeasurement(msg,index)">确认保存测量</button>
                                                     </details>
                                                     <small role="status" aria-live="polite">{{journalCardPicker.feedback}}</small>
-                                                    <button type="button" :disabled="journalCardPicker.saving" @click="saveJournalSelection(msg,index)">{{journalCardPicker.saving?'正在补存…':'补存选中留言'}}</button>
+                                                    <button type="button" :disabled="journalCardPicker.saving || journalCardPicker.noted" @click="saveJournalSelection(msg,index)">{{journalCardPicker.noted?'正文已保存':journalCardPicker.saving?'正在补存…':'补存选中留言'}}</button>
                                                     <button type="button" :disabled="journalCardPicker.saving" @click="journalCardPicker=null">收起</button>
                                                 </article>
                                                 <template v-else v-for="draft in [cardDraftAt(msg,index)]">
@@ -1038,18 +1059,14 @@
                                                             <select v-if="journalRecoveryTarget?.draft===draft.id" v-model="journalRecoveryTarget.selected" :aria-label="journalRecoveryTarget.label">
                                                                 <option value="">请选择</option><option v-for="item in journalRecoveryTarget.options" :key="item.value" :value="item.value">{{item.label}}</option>
                                                             </select>
-                                                            <button type="button" :disabled="!!journalRecoveryBusy" @click="retryJournalDraft(chatHistory[index-1],draft)">继续补存原稿</button>
+                                                            <button type="button" :disabled="!!journalRecoveryBusy" @click="retryJournalDraft(cardPair(msg,index),draft)">继续补存原稿</button>
                                                         </template>
                                                     </article>
                                                     <button type="button" class="text-xs" @click="openJournalCard(msg,index)">{{draft?.status?'核对手札与测量':'从卡片选段补存手札'}}</button>
                                                 </template>
                                             </div>
-                                            <div v-if="msg.responseError" class="response-error-text px-4 py-3"
-                                                :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                role="alert">{{ msg.responseError }}</div>
-                                        </div>
+                                        <button v-if="isMessageThinkingOrRunning(msg) && !isGenerating" type="button" class="message-style-filter-button" @click="openJournalCard(msg,index,true)">补存手札</button>
                                     </div>
-
                                     <!-- Message Actions -->
                                     <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
                                         :class="['message-action-bar absolute bottom-0 -mb-9 md:-mb-10 flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100']">
@@ -1066,8 +1083,8 @@
                                         </button>
                                         <button v-if="msg.role==='user' && msg.id && !msg.proactive && activeStoryBranchId==='main'"
                                             type="button" class="message-style-filter-button" @click="openMomNote(msg,index)">补存批注</button>
-                                        <button v-if="msg.role==='assistant' && !journalInline(msg) && activeStoryBranchId==='main' && !msg.proactive && !msg.responseError"
-                                            type="button" class="message-style-filter-button" @click="openJournalCard(msg,index)">补存手札</button>
+                                        <button v-if="msg.role==='assistant' && activeStoryBranchId==='main'"
+                                            type="button" class="message-style-filter-button" @click="openJournalCard(msg,index,true)">补存手札</button>
                                         <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)"
                                             @click="openMessageCitations(msg)"
                                             class="message-style-filter-button" title="查看这条回复的记忆依据">

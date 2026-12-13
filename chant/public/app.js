@@ -142,7 +142,7 @@ async function saveDetails(b,patch,fields){
    if(stamp!==epoch)return;
    await ChantProfile.save(patch);
    if(stamp!==epoch)return;
-   if(view==='contact'){name=el('remark').value.trim()||'祁煜';cache('remark',name)}
+   if(view==='contact'&&el('remark').value!==el('remark').defaultValue){name=el('remark').value.trim()||'祁煜';cache('remark',name)}
    render(page.scrollTop);say('资料已保存');
  }finally{for(const c of controls)c.disabled=false}
 }
@@ -152,7 +152,7 @@ function screen(){
  case 'moments':case 'publish':case 'friends':case 'friend':return Moments.screen();
  case 'stickers':return libraryScreen();
  case 'me':return person('self')+section('设置')+row('stickers','我的表情','smile')+row('alerts','消息设置','bell')+row('model','模型与费用','wallet')+row('backup','数据与备份','archive');
- case 'contact':return person('contact',false)+(stored('qiSignature','')?note(stored('qiSignature','')):'')+'<div class="panel">'+imageField('qiAvatar','头像')+imageField('wallpaper','聊天背景')+(ChantProfile.current.wallpaper?'<button type="button" id="resetWallpaper">恢复默认背景</button>':'')+'<label class="field">联系人备注<input id="remark" maxlength="28" value="'+esc(name)+'"></label><button class="primary" id="saveRemark">保存资料</button></div>';
+ case 'contact':return person('contact',false)+(stored('qiSignature','')?note(stored('qiSignature','')):'')+'<div class="panel">'+imageField('qiAvatar','头像')+imageField('qiCover','朋友圈封面')+imageField('wallpaper','聊天背景')+(ChantProfile.current.wallpaper?'<button type="button" id="resetWallpaper">恢复默认背景</button>':'')+'<label class="field">联系人备注<input id="remark" maxlength="28" value="'+esc(name)+'"></label><label class="field">Chant ID<input id="qiHandle" type="text" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="'+esc(ChantProfile.current.qiHandle||'qi')+'"></label><button class="primary" id="saveRemark">保存资料</button></div>';
  case 'self':return person('self',false)+'<div class="panel">'+imageField('selfAvatar','我的头像')+'<label class="field">昵称<input id="myName" maxlength="28" value="'+esc(ChantProfile.current.nickname)+'"></label><label class="field">个性签名<input id="mySignature" maxlength="120" value="'+esc(ChantProfile.current.signature)+'"></label>'+imageField('cover','朋友圈封面')+'<button class="primary" id="saveProfile">保存资料</button></div>';
  case 'group':return GroupChat.transcript(target);
  case 'groupInfo':return GroupChat.info(target);
@@ -314,7 +314,8 @@ function bubble(m,prev){
  const joined=prev&&prev.source===m.source&&prev.author===m.author&&!ChantTime.starts(m.at,prev.at)&&(!m.source||m.when===prev.when);
  const mine=m.author==='user',who=mine?'self':'qi';
  const native=connection&&!m.source&&!m.localOnly?' data-part="'+esc(m.id)+'" tabindex="0" aria-haspopup="dialog"':'';
- return origin+(ChantTime.starts(m.at,prev?.at)?'<p class="time">'+esc(date(m.at,true))+'</p>':'')+'<div'+native+' data-event="'+esc(m.eventId)+'" class="line '+(mine?'mine ':'')+(joined?'join':'')+'">'+avatar(who)+bubbleContent(m)+'</div>';
+ const head=mine?avatar(who):'<button type="button" class="avatar qi" data-person="qi" aria-label="'+esc(name)+'的资料"'+(joined?' tabindex="-1"':'')+'></button>';
+ return origin+(ChantTime.starts(m.at,prev?.at)?'<p class="time">'+esc(date(m.at,true))+'</p>':'')+'<div'+native+' data-event="'+esc(m.eventId)+'" class="line '+(mine?'mine ':'')+(joined?'join':'')+'">'+head+bubbleContent(m)+'</div>';
 }
 function renderPart(messages,i){
  const m=messages[i],node=el('messages');node.insertAdjacentHTML('beforeend',bubble(m,messages[i-1]));
@@ -545,7 +546,14 @@ async function click(e){
    el('wallpaper').closest('label').outerHTML=imageField('wallpaper','聊天背景');
    b.hidden=true;say('已恢复默认聊天背景');return;
  }
- case 'saveRemark':return saveDetails(b,{},['qiAvatar','wallpaper']);
+ case 'saveRemark':{
+   const qiHandle=el('qiHandle').value.trim();
+   if(!qiHandle||/[\s\u0000-\u001f\u007f]/u.test(qiHandle)||qiHandle.length>64){
+     el('qiHandle').focus();return say('请填入 1 到 64 个字符的 Chant ID，中间不要留空格。','alert');
+   }
+   const patch=el('qiHandle').value!==el('qiHandle').defaultValue?{qiHandle}:{};
+   return saveDetails(b,patch,['qiAvatar','qiCover','wallpaper']);
+ }
  case 'save':b.disabled=true;try{await savePrefs()}finally{b.disabled=false}return;
  }}
 el('chatMenu').addEventListener('click',e=>{const r=el('chatMenu').getBoundingClientRect();if(e.target===el('chatMenu')&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))el('chatMenu').close()});
@@ -576,8 +584,18 @@ el('mediaDialog').addEventListener('change',e=>{if(e.target.id==='seePhoto')el('
 }});
 Moments.init();
 ChantMedia.load().then(()=>{if(view==='chat'&&threadData){const data=threadData;threadData=null;paintThread(data,page.scrollTop)}if(view==='stickers')render()}).catch(()=>say('本机图片暂时打不开，请重新进入。'));
+function refreshContact(){
+ if(view==='friend'&&target==='qi')render(page.scrollTop);
+ if(view==='contact'&&el('qiHandle')?.value===el('qiHandle')?.defaultValue){
+   el('qiHandle').value=el('qiHandle').defaultValue=ChantProfile.current.qiHandle||'qi';
+ }
+}
 ChantProfile.load().then(failed=>{
  if(['moments','me'].includes(view))render(page.scrollTop);
+ refreshContact();
+ ChantProfile.loadContact().then(refreshContact).catch(()=>{
+   if(view==='contact'||(view==='friend'&&target==='qi'))say('暂时没能取到家庭资料，联网后重开 Chant 试试。');
+ });
  if(view==='self'&&!profileEdited){
    el('myName').value=ChantProfile.current.nickname;el('mySignature').value=ChantProfile.current.signature;
  }

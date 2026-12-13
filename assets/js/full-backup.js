@@ -180,7 +180,7 @@
             }
         }
     }
-    const photoFields = ['selfAvatar','qiAvatar','cover','wallpaper'];
+    const photoFields = ['selfAvatar','qiAvatar','qiCover','cover','wallpaper'];
     const imageTypes = ['image/jpeg','image/png','image/gif','image/webp'];
     function validateDeviceRecord(key, v) {
         const bad = () => fail('FORMAT','Chant 资料或媒体格式无法核对，已停止恢复');
@@ -189,6 +189,10 @@
         if (!object(v)) bad();
         if (key === PROFILE) {
             for (const [k,val] of Object.entries(v)) {
+                if (k === 'qiHandle') {
+                    if (typeof val !== 'string' || !val || val.length > 64 || /[\s\u0000-\u001f\u007f]/u.test(val)) bad();
+                    continue;
+                }
                 if (photoFields.includes(k) ? val !== null && !validFile(val) :
                     !['nickname','signature'].includes(k) || typeof val !== 'string') bad();
             }

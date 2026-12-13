@@ -1,6 +1,6 @@
 'use strict';
 const ChantProfile=(()=>{
- const fields=['selfAvatar','qiAvatar','cover','wallpaper'];
+ const fields=['selfAvatar','qiAvatar','qiCover','cover','wallpaper'];
  const urls=new Map();
  const initial=()=>({nickname:parent.ChantGroups?.labels?.self||'我',signature:''});
  let connection,profile=initial(),pending=Promise.resolve();
@@ -57,7 +57,25 @@ const ChantProfile=(()=>{
      return failed;
    });
  }
- function save(change){
+ // Only fill missing fields. Recheck inside the transaction, including after a concurrent custom edit.
+ async function loadContact(){
+   const connection=parent.ChantConnection;
+   if(!connection?.owner?.()||!connection.request||(profile.qiHandle&&profile.qiCover))return;
+   const res=await connection.request('/chant-family/contact');
+   if(!res.ok)throw Error();
+   const seed=await res.json();
+   if(!seed)return;
+   if(typeof seed.handle!=='string'||!seed.handle||seed.handle.length>64||/[\s\u0000-\u001f\u007f]/u.test(seed.handle)
+      ||typeof seed.png!=='string'||!seed.png.startsWith('iVBORw0KGgo')||seed.png.length>12*1024*1024)throw Error();
+   const patch={};
+   if(!profile.qiHandle)patch.qiHandle=seed.handle;
+   if(!profile.qiCover){
+     const bytes=Uint8Array.from(atob(seed.png),c=>c.charCodeAt(0));
+     patch.qiCover=new Blob([bytes],{type:'image/png'});
+   }
+   await save(patch,true);
+ }
+ function save(change,defaults=false){
    return serialize(async()=>{
      const prepared=new Map(),patch={...change};
      try{
@@ -75,7 +93,15 @@ const ChantProfile=(()=>{
            tx.oncomplete=()=>resolve(merged);
            tx.onabort=()=>reject(Error('资料没能保存，原来的图片还在。请检查手机空间后再试。'));
            const r=store.get('home');
-           r.onsuccess=()=>{merged={...r.result,...patch};store.put(merged,'home')};
+           r.onsuccess=()=>{
+             if(defaults)for(const k of Object.keys(patch))if(r.result?.[k]!=null){
+               delete patch[k];
+               if(prepared.get(k))URL.revokeObjectURL(prepared.get(k).url);
+               prepared.delete(k);
+             }
+             merged={...r.result,...patch};
+             if(Object.keys(patch).length)store.put(merged,'home');
+           };
          });
        });
        profile={...initial(),...data};
@@ -86,5 +112,5 @@ const ChantProfile=(()=>{
      }
    });
  }
- return {load,save,get current(){return profile}};
+ return {load,loadContact,save,get coverURL(){return urls.get('qiCover')},get current(){return profile}};
 })();
