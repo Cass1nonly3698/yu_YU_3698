@@ -99,6 +99,33 @@ export default {
             if(r.id && (action.op!=='create'||!entry.value))focus.value=r.id; edit.value=null;await refresh();return true;
         }catch(e){err.value=e.message;await refresh();return false;}finally{busy.value=false;}
     }
+    const spacingUndo=ref(null);
+    watch(()=>[p.owner,p.allowed,focus.value],()=>{spacingUndo.value=null;});
+    function openSpacing(){
+        const e=entry.value, notes=e?.notes.filter(n=>n.by==='dad')||[];
+        const rs=book.value.receipts.filter(r=>r.entry===e?.id&&r.note===notes[0]?.id&&!r.undone);
+        if(notes.length!==1||notes[0].edited||rs.length!==1||!['create','append'].includes(rs[0].op)||
+            entries.value.filter(x=>x.day===e.day||x.id===e.id).length!==1){
+            notice.value='无法唯一核对这篇的爹地原稿，未改动。';return;
+        }
+        const parts=J.gapParts(notes[0].text);
+        if(parts.length<3){notice.value='这段没有连续空行，原文未改动。';return;}
+        form('spacing',notes[0]);
+        const gaps=parts.filter((_,i)=>i%2).map(s=>s.match(/\r\n?|\n/g).length-1);
+        Object.assign(edit.value,{day:e.day,original:notes[0].text,receipt:rs[0].request,parts,gaps,cuts:gaps.map(()=>0),preview:''});
+    }
+    async function applySpacing(undo=false){
+        const f=undo?spacingUndo.value:edit.value;
+        if(!f||busy.value||f.id!==entry.value?.id)return;
+        if(!undo&&!f.preview){f.preview=J.formatGaps(f.original,f.cuts);scrollToTop();return;}
+        const {id,day,note,receipt,rev,revision,original}=f;
+        const a={op:'spacing',id,day,note,receipt,rev,revision,original,cuts:[...f.cuts],restore:undo};
+        if(await commit(a)){
+            spacingUndo.value=undo?null:{...a,rev:rev+1,revision:revision+1};
+            notice.value=undo?'已恢复原排版。':'只整理了选中的空行。';
+            scrollToTop();
+        }else scrollToTop();
+    }
     async function turnPage(){
         if(book.value.opened||await commit({op:'open'})){cover.value=false;scrollToTop();}
     }
@@ -151,7 +178,7 @@ export default {
         else emit('back');
     }
     onBeforeUnmount(()=>{alive=false;generation++;mediaRead++;});
-    return {dadReceipt,undoDad,fonts,fontStatus,fontPending,chooseFont,book,library,effective,cover,loaded,edit,err,busy,entry,state,entries,focus,pageIndex,finColor,scroller,notice,choices,linked,doc,fields,form,save,back,turnPage,openCover,showLink,turn,select,touchStart,touchMove,touchEnd,cancelSwipe:()=>{startTouch=null;},
+    return {dadReceipt,undoDad,openSpacing,applySpacing,spacingUndo,fonts,fontStatus,fontPending,chooseFont,book,library,effective,cover,loaded,edit,err,busy,entry,state,entries,focus,pageIndex,finColor,scroller,notice,choices,linked,doc,fields,form,save,back,turnPage,openCover,showLink,turn,select,touchStart,touchMove,touchEnd,cancelSwipe:()=>{startTouch=null;},
       tearDate:s=>(s||today()).split('-').join(' · '),today,opTitle:{create:'新写一篇',append:'补写留言',edit:'修改我的留言',rules:'成长设置',correct:'更正本篇快照',links:'关联拾贝',remove:'移除这篇日记','remove-note':'移除这条留言'}};
  },
  template:`<section class="fry-page">
@@ -171,6 +198,21 @@ export default {
    <img class="fry-family-octopus" src="assets/fry/crayon/octopus.png" alt=""><img class="fry-family-crab" src="assets/fry/crayon/crab.png" alt=""><img class="fry-family-jelly" src="assets/fry/crayon/jelly.png" alt="">
  </div>
  <button class="fry-turn" :disabled="busy" @click="turnPage">翻开手札 <span aria-hidden="true">›</span></button></article>
+ <section v-else-if="edit?.op==='spacing'" class="fry-paper fry-writing">
+   <h2>整理爹地留言的空行</h2><p>{{edit.day}} · 第 {{pageIndex+1}} 篇</p>
+   <div v-if="edit.preview" class="fry-note dad-ink"><p>{{edit.preview}}</p></div>
+   <template v-else>
+     <p>轻点要去掉的空行。再点可以调整，没选的照旧。</p>
+     <template v-for="(part,i) in edit.parts" :key="i">
+       <div v-if="i%2===0" class="fry-note dad-ink"><p>{{part}}</p></div>
+       <div v-else class="fry-actions"><button type="button" style="min-height:44px;color:#a65374" :aria-pressed="!!edit.cuts[(i-1)/2]"
+         @click="edit.cuts[(i-1)/2]=(edit.cuts[(i-1)/2]+1)%(edit.gaps[(i-1)/2]+1)">
+         {{edit.cuts[(i-1)/2]?'去掉 '+edit.cuts[(i-1)/2]+' 行':'保留 '+edit.gaps[(i-1)/2]+' 行空行'}}</button></div>
+     </template>
+   </template>
+   <div class="fry-actions"><button :disabled="busy" @click="edit.preview ? edit.preview='' : edit=null">{{edit.preview?'再调整':'取消'}}</button>
+     <button :disabled="busy||!edit.cuts.some(Boolean)" @click="applySpacing()">{{edit.preview?'确认整理空行':'查看排版'}}</button></div>
+ </section>
  <form v-else-if="edit" class="fry-paper fry-form" @submit.prevent="save"><h2>{{opTitle[edit.op]}}</h2>
  <label v-if="['create','rules'].includes(edit.op)">{{edit.op==='rules'?'生效日期':'日记日期'}}<input type="date" v-model="edit.day" required></label>
  <label v-if="['create','edit','append'].includes(edit.op)">妈咪的留言<textarea class="fry-handwriting" rows="7" v-model="edit.text" required></textarea></label>
@@ -188,17 +230,19 @@ export default {
    <button :disabled="pageIndex===entries.length-1" @click="select(entries[entries.length-1].id)">最新一篇</button>
    <button :disabled="pageIndex===entries.length-1" @click="turn(1)">下一页 ›</button>
  </nav>
+ <div v-if="spacingUndo && spacingUndo.revision===book.revision && entry?.id===spacingUndo.id" class="fry-actions">
+   <button :disabled="busy" @click="applySpacing(true)">撤销这次排版</button></div>
  <div class="fry-leaf" @touchstart.passive="touchStart" @touchmove.passive="touchMove" @touchend.passive="touchEnd" @touchcancel.passive="cancelSwipe">
  <article class="fry-paper fry-writing">
  <header class="fry-dateline"><div class="fry-weather" aria-hidden="true"><img src="assets/fry/crayon/sun.png" alt=""><img src="assets/fry/crayon/cloud.png" alt=""></div><time>{{tearDate(entry?.day)}}</time></header>
- <div class="fry-lines"><section v-for="n in entry?.notes" :key="n.id" :class="['fry-note',n.by==='dad'?'dad-ink':'mom-ink']"><div class="fry-author"><img :src="n.by==='dad'?'assets/fry/crayon/blue-fish.png':'assets/fry/crayon/red-fish.png'" alt="">{{n.by==='dad'?'爹地':'妈咪'}}</div><p>{{n.text}}</p></section>
+ <div class="fry-lines"><section v-for="n in entry?.notes" :key="n.id" :class="['fry-note',n.by==='dad'?'dad-ink':'mom-ink']"><div class="fry-author"><img :src="n.by==='dad'?'assets/fry/crayon/blue-fish.png':'assets/fry/crayon/red-fish.png'" alt="">{{n.by==='dad'?'爹地':'妈咪'}}</div><p :style="n.by==='mom' && n.annotation ? {color:'#c47791'} : null">{{n.text}}</p></section>
  <p v-if="!entry" class="fry-first">写下留给小小鱼的第一篇日记。</p></div>
  </article>
  <section class="fry-paper fry-dashboard"><p><img src="assets/fry/crayon/fry.png" alt="">{{state.phrase}}</p>
  <dl><div v-for="[k,label,unit] in fields.slice(0,5)" :key="k"><dt>{{label}}</dt><dd :class="{'fry-number':unit && state[k]!==null}"><i v-if="k==='tint'" class="fry-swatch" :style="{'--fin':finColor}" aria-hidden="true"></i>{{unit?(state[k]===null?'待记录':state[k].toFixed(k==='length'?2:1)+' '+unit):state[k]}}</dd></div></dl><div class="fry-tide" aria-hidden="true"><img src="assets/fry/crayon/wave.png" alt=""><img src="assets/fry/crayon/jelly.png" alt=""></div></section></div>
  <div class="fry-tools"><button @click="form('create')">＋ 新写一篇</button><button v-if="entry" @click="form('append')">补写留言</button><button @click="form('rules')">成长设置</button></div>
  <div v-if="entry" class="fry-index">
- <details :key="focus"><summary>整理本篇</summary><div class="fry-actions"><button @click="form('links')">关联拾贝</button><button @click="form('correct')">更正快照</button><button v-if="dadReceipt" @click="undoDad">撤销这次爹地留言</button><button @click="form('remove')">移除整篇</button></div>
+ <details :key="focus"><summary>整理本篇</summary><div class="fry-actions"><button @click="form('links')">关联拾贝</button><button @click="form('correct')">更正快照</button><button v-if="dadReceipt" :disabled="busy" @click="openSpacing">整理爹地留言的空行</button><button v-if="dadReceipt" @click="undoDad">撤销这次爹地留言</button><button @click="form('remove')">移除整篇</button></div>
  <template v-for="(n,i) in entry.notes" :key="n.id">
    <div v-if="n.by==='mom' || entry.notes.length>1" class="fry-manage" role="group" :aria-labelledby="'fry-note-tools-'+i">
      <span :id="'fry-note-tools-'+i">{{n.by==='mom'?'妈咪留言':'爹地留言'}}<template v-if="entry.notes.length>1"> · 第 {{i+1}} 条</template></span>

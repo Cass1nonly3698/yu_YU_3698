@@ -94,5 +94,40 @@
             };
         }).sort((a,b) => Number(priority(b.turn)) - Number(priority(a.turn)) || a.turn - b.turn);
     }
-    globalThis.RPHubDialogueMemoryPreview = Object.freeze({scan});
+    // No chat lookup, comparison draft, IDs, free text or provider fields in the report.
+    function statistics({owner,branch,scope,memories,canIndex,current}){
+        if(!owner||scope!==owner||branch!=='main'||!Array.isArray(memories))return '';
+        const rows=[], parents=new Set(), gaps=[], only=[];
+        const number=n=>Number.isSafeInteger(n)&&n>0?n:'?';
+        const range=m=>number(m.turnStart)+'–'+number(m.turnEnd||m.turn);
+        const ids=x=>Array.isArray(x)&&x.length>0&&x.every(i=>typeof i==='string'?i.trim().length>0:Number.isSafeInteger(i));
+        const legacy=m=>!m.dialogueMemoryVersion&&(m.worldDiscussion||hasMarker(m.summary));
+        function walk(m,path=[],enabled=true,indexable=true){
+            if(!m||m.chantSource||(m.owner&&m.owner!==owner)||(m.characterId&&m.characterId!==owner)
+                ||(m.storyScopeId&&m.storyScopeId!==scope)||(m.branchId&&m.branchId!==branch))return;
+            enabled=enabled&&m.enabled!==false;
+            if(m.secondaryCompressed||m.sourceMemories?.length){
+                if(Array.isArray(m.sourceMemories)&&m.sourceMemories.length)
+                    m.sourceMemories.forEach(child=>walk(child,[...path,m],enabled,indexable&&m.secondaryCompressed===true&&m.classicMemory===true&&!!m.summary));
+                else gaps.push(range(m));
+                if(legacy(m)&&m.sourceMemories?.length&&!parents.has(m))only.push(range(m));
+                return;
+            }
+            if(!legacy(m))return;
+            path.forEach(parent=>parents.add(parent));
+            const src=ids(m.sourceUserIds)?(ids(m.sourceAssistantIds)?'双方有标识':'仅用户有标识')
+                :(ids(m.sourceAssistantIds)?'仅回复有标识':'缺少标识');
+            const state=!enabled?'停用':!indexable||m.classicMemory!==true||!m.summary||!canIndex(m)?'排除':
+                !m.embeddingQ?'未建':current(m)?'当前索引可用':'索引待核对';
+            rows.push({turn:number(m.turn),src,groups:path.map(range).join(' / ')||'无',
+                index:state+(m.embeddingQ?'（有向量）':'（无向量）')});
+        }
+        memories.forEach(m=>walk(m));
+        rows.sort((a,b)=>Number(priority(b.turn))-Number(priority(a.turn))||(a.turn||0)-(b.turn||0));
+        return ['主线旧摘要疑点 '+rows.length+' 条 · 涉及 '+parents.size+' 个压缩组',
+            ...rows.map(m=>'第 '+m.turn+' 轮 · 来源 '+m.src+' · 压缩组 '+m.groups+' · '+m.index),
+            ...(only.length?['仅组级有疑点 '+only.join('、')]:[]),
+            ...(gaps.length?['缺逐轮来源的压缩组 '+gaps.join('、')]:[])].join('\n');
+    }
+    globalThis.RPHubDialogueMemoryPreview = Object.freeze({scan,statistics});
 })();

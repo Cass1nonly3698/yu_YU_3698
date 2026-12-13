@@ -914,6 +914,24 @@
                                                 class="ui-template-message-block ui-template-message-block-top">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
+                                            <div v-if="activeStoryBranchId==='main' && msg.role==='user' && momPicker && momPicker.id===msg.id && momPicker.owner===currentCharacter?.uuid" class="cal-receipts">
+                                                <article class="cal-receipt">
+                                                    <template v-if="!momPicker.saved">
+                                                        <label>妈咪的原话
+                                                            <textarea readonly rows="4" class="w-full" style="font-size:16px;user-select:text;-webkit-user-select:text" :value="momPicker.text" @select="selectMomNote($event.target)" @touchend="selectMomNote($event.target)" @blur="selectMomNote($event.target)"></textarea>
+                                                        </label>
+                                                        <label>待补存的批注
+                                                            <textarea rows="3" class="w-full" style="font-size:16px" v-model="momPicker.quote" :readonly="momPicker.saving"></textarea>
+                                                        </label>
+                                                        <label>追加到哪一篇
+                                                            <select class="w-full" v-model="momPicker.entry" :disabled="momPicker.saving"><option value="">请选择手札</option><option v-for="e in momPicker.entries" :value="e.id" :key="e.id">{{e.label}}</option></select>
+                                                        </label>
+                                                        <button type="button" @click="saveMomNote(msg,index)" :disabled="momPicker.saving">保存妈咪批注</button>
+                                                    </template>
+                                                    <small role="status" aria-live="polite">{{momPicker.feedback}}</small>
+                                                    <button type="button" @click="momPicker=null" :disabled="momPicker.saving">收起</button>
+                                                </article>
+                                            </div>
                                             <div v-if="activeStoryBranchId==='main' && msg.role==='user' && msg.journalDrafts?.length" class="cal-receipts">
                                                 <article v-for="draft in msg.journalDrafts" :key="draft.id" class="cal-receipt">
                                                     <strong>{{draft.status || (draft.readOnly ? '成长手札 · 留言原稿（未写入）' : '成长手札 · 留言待补存')}}</strong>
@@ -983,7 +1001,7 @@
                                                 class="ui-template-message-block ui-template-message-block-bottom">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
-                                            <div v-if="cardPair(msg,index)" class="cal-receipts journal-card-recovery">
+                                            <div v-if="journalInline(msg) && cardPair(msg,index)" class="cal-receipts journal-card-recovery">
                                                 <article v-if="journalCardPicker?.id===msg.id" class="cal-receipt">
                                                     <label>长按选取爹地的留言
                                                         <textarea readonly rows="5" class="w-full" aria-label="卡片原文（可选取）" :value="journalCardPicker.plain"
@@ -993,13 +1011,22 @@
                                                             @keyup="captureJournalSelection($event.target)" @blur="captureJournalSelection($event.target,true)"></textarea>
                                                     </label>
                                                     <label>待补存原文
-                                                        <textarea rows="4" class="w-full" style="font-size:16px" aria-label="待补存原文" placeholder="也可以在这里粘贴卡片中的一段原文"
+                                                        <textarea rows="4" class="w-full" style="font-size:16px;line-height:1.78;white-space:pre-wrap;overflow-wrap:anywhere" aria-label="待补存原文" placeholder="也可以在这里粘贴卡片中的一段原文"
                                                             :readonly="journalCardPicker.saving" v-model="journalCardPicker.excerpt" @input="journalCardPicker.feedback=''"></textarea>
                                                     </label>
                                                     <small>待补存 {{ Array.from(journalCardPicker.excerpt).length }} 字</small>
                                                     <label>写入方式 <select v-model="journalCardPicker.action" :disabled="journalCardPicker.saving"><option value="create">新写一篇</option><option value="append">补写已有篇目</option></select></label>
-                                                    <label v-if="journalCardPicker.days.length">剧情日期 <select v-model="journalCardPicker.day" :disabled="journalCardPicker.saving" @change="journalCardPicker.feedback=''"><option value="">请选择日期</option><option v-for="d in journalCardPicker.days" :key="d">{{d}}</option></select></label>
+                                                    <label v-if="journalCardPicker.days.length">剧情日期 <select v-model="journalCardPicker.day" :disabled="journalCardPicker.saving || journalCardPicker.anchored" @change="journalCardPicker.feedback=''"><option value="">请选择日期</option><option v-for="d in journalCardPicker.days" :key="d">{{d}}</option></select></label>
                                                     <label v-else>剧情日期 <input type="date" aria-label="剧情日期" :max="journalCardPicker.latestDay" v-model="journalCardPicker.day" :disabled="journalCardPicker.saving" @input="journalCardPicker.feedback=''"> <small>原对话缺少可核对的日期，请根据剧情手动选择日期。</small></label>
+                                                    <small v-if="journalCardPicker.noted">本轮正文已记录</small>
+                                                    <small v-if="journalCardPicker.measured">本轮测量已记录</small>
+                                                    <details v-else :open="journalCardPicker.proposed">
+                                                        <summary>补存测量数据</summary>
+                                                        <small>请对照原文填写，没量的留空。确认后从当天起生效，如已写入本篇，也更新本篇的测量。</small>
+                                                        <label>体重（克）<input type="text" inputmode="decimal" v-model="journalCardPicker.weight" :disabled="journalCardPicker.saving"></label>
+                                                        <label>尾长（厘米）<input type="text" inputmode="decimal" v-model="journalCardPicker.length" :disabled="journalCardPicker.saving"></label>
+                                                        <button type="button" :disabled="journalCardPicker.saving" @click="saveCardMeasurement(msg,index)">确认保存测量</button>
+                                                    </details>
                                                     <small role="status" aria-live="polite">{{journalCardPicker.feedback}}</small>
                                                     <button type="button" :disabled="journalCardPicker.saving" @click="saveJournalSelection(msg,index)">{{journalCardPicker.saving?'正在补存…':'补存选中留言'}}</button>
                                                     <button type="button" :disabled="journalCardPicker.saving" @click="journalCardPicker=null">收起</button>
@@ -1014,7 +1041,7 @@
                                                             <button type="button" :disabled="!!journalRecoveryBusy" @click="retryJournalDraft(chatHistory[index-1],draft)">继续补存原稿</button>
                                                         </template>
                                                     </article>
-                                                    <button v-else type="button" class="text-xs" @click="openJournalCard(msg,index)">从卡片选段补存手札</button>
+                                                    <button type="button" class="text-xs" @click="openJournalCard(msg,index)">{{draft?.status?'核对手札与测量':'从卡片选段补存手札'}}</button>
                                                 </template>
                                             </div>
                                             <div v-if="msg.responseError" class="response-error-text px-4 py-3"
@@ -1037,6 +1064,10 @@
                                                 </path>
                                             </svg>
                                         </button>
+                                        <button v-if="msg.role==='user' && msg.id && !msg.proactive && activeStoryBranchId==='main'"
+                                            type="button" class="message-style-filter-button" @click="openMomNote(msg,index)">补存批注</button>
+                                        <button v-if="msg.role==='assistant' && !journalInline(msg) && activeStoryBranchId==='main' && !msg.proactive && !msg.responseError"
+                                            type="button" class="message-style-filter-button" @click="openJournalCard(msg,index)">补存手札</button>
                                         <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)"
                                             @click="openMessageCitations(msg)"
                                             class="message-style-filter-button" title="查看这条回复的记忆依据">
@@ -2533,6 +2564,20 @@
                             <svg class="w-5 h-5" fill="none" stroke="currentColor"><use href="#icon-delete"></use></svg>
                         </button>
                 </settings-page-header>
+
+                <template v-if="currentCharacter && activeStoryBranchId==='main'">
+                    <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="openOldStats">统计旧记忆疑点</button>
+                    <dialog id="old-summary-stats" aria-labelledby="old-summary-label" @close="closeOldStats"
+                        style="width:min(92vw,520px);max-height:85dvh;margin:auto;border:none;border-radius:16px;padding:18px;background:white;color:#293e50">
+                        <h2 id="old-summary-label" class="font-semibold">旧记忆疑点</h2>
+                        <p class="text-sm my-3">仅在本机查看标记，疑点不代表记忆有误。结果不含原文，不会修改记录。</p>
+                        <textarea v-if="oldStats" :value="oldStats" readonly aria-label="统计结果" rows="9"
+                            style="width:100%;max-height:40dvh;padding:8px;font-size:16px;line-height:1.6;user-select:text;-webkit-user-select:text"></textarea>
+                        <p role="status" class="text-sm">{{oldStatsStatus}}</p>
+                        <div class="flex justify-between"><button type="button" class="p-3" @click="closeOldStats">关闭</button>
+                        <button v-if="oldStats" type="button" class="text-primary-700 p-3" @click="copyOldStats">复制统计结果</button></div>
+                    </dialog>
+                </template>
 
                 <!-- Memory Settings (Collapsible like World Info) -->
                 <div

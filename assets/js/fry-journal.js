@@ -108,16 +108,37 @@
         return request&&b?.receipts.find(r=>r.request===request ||
             legacyKeys.some(k=>r.request===k||r.request.startsWith(k.slice(0,-1)+',')));
     }
+    // Keep original newline bytes. A CRLF counts as one break, even next to a blank line.
+    function gapParts(text){
+        return text.split(/((?:\r\n|\r(?!\n)|\n)(?:[ \t\u3000\u00a0]*(?:\r\n|\r(?!\n)|\n))+)/);
+    }
+    function formatGaps(text,cuts){
+        const parts=gapParts(text);
+        need(Array.isArray(cuts)&&cuts.length===(parts.length-1)/2&&cuts.some(Boolean),'请先选要去掉的空行');
+        return parts.map((s,i)=>{
+            if(i%2===0)return s;
+            const ends=Array.from(s.matchAll(/\r\n?|\n/g)),cut=cuts[(i-1)/2];
+            need(Number.isSafeInteger(cut)&&cut>=0&&cut<ends.length,'请重新核对空行');
+            const last=ends[ends.length-1-cut];
+            return s.slice(0,last.index+last[0].length);
+        }).join('');
+    }
     function change(b,a,who,media,catalog,pool){
         const {by,request}=who;
         const prior=receiptFor(b,who.source,request);
         if(prior?.undone)throw Object.assign(Error('这次落笔已撤销，重新生成不会恢复它'),{code:'JOURNAL_CLOSED'});
         if(prior){
+            if(prior.annotationNote)need(b.entries.some(e=>e.id===prior.entry&&e.notes.some(n=>n.id===prior.annotationNote)),'这条批注已移除，不会重新添加');
             if(prior.entry&&!b.entries.some(e=>e.id===prior.entry))throw Object.assign(Error('此前记录已移除'),{code:'JOURNAL_CLOSED'});
             return {id:prior.entry,repeated:true};
         }
         const now=Date.now();
         let e=b.entries.find(x=>x.id===a.id);
+        if(who.source && ['create','append'].includes(a.op)){
+            need(!b.receipts.some(r=>r.request===JSON.stringify([who.source,'journal-mom'])),'本轮已作妈咪批注，不重复落笔');
+            const measured=b.receipts.find(r=>r.request===JSON.stringify([who.source,'state','','']));
+            if(measured?.measurementDay)need(a.day===measured.measurementDay,'日期和本轮已保存的测量不一致');
+        }
         if(who.source && a.op==='append' && !a.id){
             const candidates=b.entries.filter(x=>x.day===a.day);
             need(candidates.length===1,'当天没有唯一可补写的篇目，请先核对');
@@ -138,6 +159,32 @@
             b.entries.push({id,day:a.day,at:now,rev:1,notes:[n],snapshot:snapshot(b,a.day),links:[]});break;
         }
         case 'append':need(e,'请选择要补写的日记');e.notes.push(note());break;
+        case 'annotate':{
+            const src=who.userExcerpt;
+            need(mom&&!who.source&&src?.id&&request===JSON.stringify([src.id,'journal-mom']),'批注只能来自妈咪的原话');
+            need(e&&e.notes.some(n=>n.by==='dad')&&e.rev===a.rev,'请重新核对爹地的原篇');
+            need(!receiptFor(b,src.id,JSON.stringify([src.id,'journal-text'])),'本轮已记录过手札正文');
+            need(Number.isSafeInteger(src.start)&&Number.isSafeInteger(src.end)&&src.start>=0&&src.end>src.start&&
+                typeof src.text==='string'&&src.end<=src.text.length,'请重新选取原话');
+            const text=src.text.slice(src.start,src.end);
+            need(text.trim()&&!Object.hasOwn(a,'text'),'批注只保留原话');
+            e.notes.push({id:token(),at:now,by,text,annotation:true});
+            break;
+        }
+        case 'spacing':{
+            const stale='这段留言有变化，请重新打开核对';
+            need(mom&&!request&&!who.source&&!who.userExcerpt&&e&&date(a.day)&&a.day===e.day&&a.revision===b.revision,stale);
+            need(b.entries.filter(x=>x.day===e.day||x.id===e.id).length===1,stale);
+            const dad=e.notes.filter(n=>n.by==='dad');
+            need(dad.length===1&&a.note&&dad[0].id===a.note&&!dad[0].edited,stale);
+            const receipts=b.receipts.filter(r=>r.entry===e.id&&r.note===a.note&&!r.undone);
+            need(receipts.length===1&&['create','append'].includes(receipts[0].op)&&receipts[0].request===a.receipt,stale);
+            const formatted=formatGaps(a.original,a.cuts);
+            need(dad[0].text===(a.restore?formatted:a.original),stale);
+            dad[0].text=a.restore?a.original:formatted;
+            if(receipts[0].rev===e.rev)receipts[0].rev++;
+            break;
+        }
         case 'undo-dad':{
             const receipt=b.receipts.find(r=>r.request===a.request && r.entry===id && r.note);
             need(mom && receipt && !receipt.undone && e?.rev===receipt.rev,'这篇已有后续修改，无法撤销此次落笔');
@@ -157,6 +204,25 @@
         }
         case 'remove-note':need(mom&&e?.notes.some(n=>n.id===a.note),'请选择要管理的留言');need(e.notes.length>1,'最后一条留言请使用移除整篇');e.notes=e.notes.filter(n=>n.id!==a.note);break;
         case 'remove':need(mom&&e,'只有妈咪可以移除整篇');b.entries=b.entries.filter(x=>x!==e);break;
+        case 'confirm-measurement':{
+            // Only the local confirmation can submit measurements. Reuse the state receipt
+            // and growth rules; never create a second entry or modify an unrelated snapshot.
+            const src=a.turn;
+            need(mom&&!who.source&&typeof src==='string'&&src&&request===JSON.stringify([src,'state','','']),'请先核对本轮测量');
+            need(date(a.day)&&b.revision===a.revision,'手札已变化，请重新打开核对');
+            validRules(a.patch);
+            need(Object.keys(a.patch).length&&Object.keys(a.patch).every(k=>metrics.includes(k)),'只能补存体重和尾长');
+            need(a.patch.weight===undefined||a.patch.weight===Math.round(a.patch.weight*10)/10,'体重请核对到 0.1 克');
+            const receipt=receiptFor(b,src,JSON.stringify([src,'journal-text']));
+            if(receipt){
+                need(!receipt.undone && e && e.id===receipt.entry && e.day===a.day &&
+                    receipt.rev===e.rev && e.notes.some(n=>n.by==='dad'&&n.id===receipt.note),'原篇已变化，请到手札核对');
+                Object.assign(e.snapshot,a.patch);
+                receipt.rev=e.rev+1;
+            }else need(!e&&!a.id,'请先核对原篇');
+            b.rules.push({day:a.day,at:now,by,patch:a.patch});
+            break;
+        }
         case 'rules':
             need(date(a.day),'请选择生效日期');need(a.revision===b.revision,'成长记录已有变化，请重新打开设置');
             validRules(a.patch);need(mom||Object.keys(a.patch).every(k=>[...metrics,...attributes].includes(k)),'只有妈咪可以维护成长规则和短句');
@@ -182,6 +248,11 @@
         b.revision++;
         if(request){
             const receipt={request,entry:id};
+            if(a.op==='confirm-measurement')receipt.measurementDay=a.day;
+            if(a.op==='annotate'){
+                const {start,end}=who.userExcerpt;
+                Object.assign(receipt,{annotationNote:e.notes.at(-1).id,start,end});
+            }
             if(who.source){
                 const target=e||b.entries.at(-1);
                 Object.assign(receipt,{op:a.op,note:target.notes.at(-1).id,rev:target.rev});
@@ -219,5 +290,5 @@
         if(!globalThis.navigator?.locks)return run();
         return navigator.locks.request('rp-hub-local-data-v1',{mode:'shared',ifAvailable:true},lock=>{need(lock,'保险柜正忙');return run();});
     }
-    return {key,mediaKey,phrases,metrics,attributes,empty,emptyMedia,bookFor,newBook,snapshot,validate,validRules,date,read,write,receiptFor};
+    return {gapParts,formatGaps,key,mediaKey,phrases,metrics,attributes,empty,emptyMedia,bookFor,newBook,snapshot,validate,validRules,date,read,write,receiptFor};
 });
