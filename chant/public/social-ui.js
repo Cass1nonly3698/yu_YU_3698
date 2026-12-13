@@ -66,7 +66,23 @@ const Moments=(()=>{
   const list=store.feed().filter(p=>!author||p.author===author);
   return list.length?list.map(story).join(''):'<p class="quiet-empty">这里还没有动态</p>';
  }
- function directory(){return store.people.map(p=>'<button class="friend-row" data-person="'+esc(p.id)+'">'+portrait(p.id)+'<span>'+esc(display(p.id))+'</span>'+arrow+'</button>').join('')}
+ // The main contact is part of the directory view, never part of the ten NPC records.
+ function directory(){
+  const ids=['qi',...store.people.map(p=>p.id).filter(id=>id!=='qi')];
+  return ids.map(id=>'<button class="friend-row" data-person="'+esc(id)+'">'+portrait(id)+'<span>'+esc(display(id))+'</span>'+arrow+'</button>').join('');
+ }
+ function contactProfile(){
+  const nick=parent.ChantGroups?.labels?.qi||'祁煜';
+  const signature=stored('qiSignature','');
+  const history=store.ready?timeline('qi'):familyStatus();
+  const cover=ChantProfile.coverURL||'../../assets/images/cottage/balcony-dusk-v2.png';
+  return '<img class="profile-cover qi-cover" src="'+esc(cover)+'" alt="朋友圈封面">'+
+   '<div class="friend-card qi-details">'+avatar('qi')+'<div><h2>'+esc(name)+'</h2>'+
+   '<small>昵称　'+esc(nick)+'</small><small>备注　'+esc(stored('remark','')||'未设置')+'</small>'+
+   '<small>Chant ID　'+esc(ChantProfile.current.qiHandle||'qi')+'</small><p>'+esc(signature||'还没有写签名')+'</p></div>'+
+   '<button class="qi-edit" data-go="contact">编辑资料</button></div>'+
+   section('朋友圈')+history;
+ }
  function profile(id){
   const p=store.person(id);
   const signature=p?.signature||(id==='self'?ChantProfile.current.signature:stored('qiSignature',''));
@@ -99,8 +115,11 @@ const Moments=(()=>{
    (d.scope==='some'?'<div class="audience">'+['qi',...store.people.map(p=>p.id)].map(id=>'<label><input type="checkbox" data-audience="'+esc(id)+'" '+(d.selected.includes(id)?'checked':'')+'>'+esc(display(id))+'</label>').join('')+'</div>':'')+
    '</div>';
  }
+ function familyStatus(){return '<div class="quiet-empty">'+(loadError?'家庭资料暂时打不开。<button data-load-family>重新读取</button>':'正在翻开朋友圈…')+'</div>';
+ }
  function screen(){
-  if(!store.ready)return '<div class="quiet-empty">'+(loadError?'家庭资料暂时打不开。<button data-load-family>重新读取</button>':'正在翻开朋友圈…')+'</div>';
+  if(view==='friend'&&target==='qi')return contactProfile();
+  if(!store.ready)return familyStatus();
   if(view==='friends')return directory();
   if(view==='friend')return profile(target);
   if(view==='publish')return compose();
@@ -198,7 +217,7 @@ const Moments=(()=>{
   }
   if(b.hasAttribute('data-load-family')){await init();return true}
   if(b.id==='action'&&view==='moments'){if(!store.ready)return true;postDraft=fresh();go('publish');return true}
-  if(b.dataset.person){go('friend',b.dataset.person);return true}
+  if(b.dataset.person){if(view!=='friend'||target!==b.dataset.person)go('friend',b.dataset.person);return true}
   if(b.dataset.photoId){showDialog('查看照片','<img class="social-large" alt="动态照片" src="'+imageURL(store.image(b.dataset.photoId))+'">');return true}
   if(b.hasAttribute('data-unpick')){postDraft.photos.splice(Number(b.dataset.unpick),1);refresh();return true}
   if(b.dataset.respond){respond(b.dataset.respond,b.dataset.parent||'');return true}

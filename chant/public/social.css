@@ -28,3 +28,13 @@
 .group-message .bubble{max-width:100%;text-align:start}.group-chat .line{gap:4px;margin:13px 0}
 .group-photo img,.chosen-group-image{display:block;max-width:min(180px,100%);max-height:200px;border-radius:7px;object-fit:contain}
 .chosen-group-image[hidden]{display:none}
+
+.profile-cover.qi-cover{display:block;height:auto;object-position:center}
+.profile-picture.preview-qiCover{width:76px;height:38px;max-height:38px;min-height:0;background-image:var(--qiCover,url('../../assets/images/cottage/balcony-dusk-v2.png'))}
+.qi-details{align-items:flex-start;gap:12px}
+.qi-details .avatar{width:58px;height:58px}
+.qi-details>div,.friend-row>span:not(.avatar){min-width:0;overflow-wrap:anywhere}
+.qi-details small{display:block;line-height:1.7}
+.qi-edit{margin-left:auto;flex:none;color:#a65374;font-size:13px;min-height:44px;padding:0 3px}
+.line button.avatar{position:relative;padding:0}
+.line button.avatar::after{content:'';position:absolute;inset:-5px}

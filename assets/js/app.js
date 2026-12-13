@@ -7439,9 +7439,34 @@ const app = createApp({
         const journalSelectionChanged=()=>captureJournalSelection(document.activeElement);
         onMounted(()=>document.addEventListener('selectionchange',journalSelectionChanged));
         onBeforeUnmount(()=>document.removeEventListener('selectionchange',journalSelectionChanged));
-        function cardDraftAt(msg,index){
-            return chatHistory.value[index-1]?.journalDrafts?.findLast(d=>d.owner===currentCharacter.value?.uuid && d.cardSource?.id===msg.id);
+        // Resolve an explicit manual selection within this turn only. Never search past
+        // another reply, or use the topic of the preceding turn as source authority.
+        function journalQuestionIndex(index){
+            const rows=chatHistory.value;
+            let n=index-1;
+            while(n>=0 && ['tool','system'].includes(rows[n]?.role)){
+                if(!journalRowOwned(rows[n]) || rows[n].proactive || rows[n].responseError)return -1;
+                n--;
+            }
+            return rows[n]?.role==='user'?n:-1;
         }
+        function journalRowOwned(row){
+            const owner=currentCharacter.value?.uuid;
+            return !!row && !!owner && !row.worldDiscussion && !row.worldRecallSources?.length &&
+                !row.worldRecallSourceGroups?.length && (!row.world||row.world==='main') &&
+                (!row.branchId||row.branchId===STORY_BRANCH_MAIN_ID) &&
+                (!row.storyBranchId||row.storyBranchId===STORY_BRANCH_MAIN_ID) &&
+                (!row.storyScopeId||row.storyScopeId===owner) &&
+                (!row.owner||row.owner===owner) && (!row.characterId||row.characterId===owner);
+        }
+        function cardDraftAt(msg,index){
+            return cardPair(msg,index)?.journalDrafts?.findLast(d=>d.owner===currentCharacter.value?.uuid && d.cardSource?.id===msg.id);
+        }
+        const journalIssue=ref(null);
+        watch([currentView,activeStoryBranchId,()=>currentCharacter.value?.uuid],()=>{
+            journalIssue.value=null;
+            if(!journalCardPicker.value?.saving)journalCardPicker.value=null;
+        });
         // Presentation only. Any eligible mainline reply also has a manual action.
         const journalInline = msg => msg?.role==='assistant' && (
             journalCardPicker.value?.id===msg.id || /<[a-z][^>]*>/i.test(msg.content) ||
@@ -7476,19 +7501,24 @@ const app = createApp({
             });
         }
 
+        function cardProblem(msg,index){
+            if(!startupChatReady.value||storyBranchSwitching.value||isConversationBusy.value||
+                localStorage.getItem('rp_hub_full_backup_pending_v1'))return '请等当前对话或恢复操作结束，再点补存手札。';
+            if(activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID||!currentCharacter.value?.uuid||
+                chatHistory.value[index]!==msg||msg?.role!=='assistant')return '请回到原来的主线回复再试。';
+            if(msg.proactive||msg.responseError||typeof msg.content!=='string')return '请从主线中完整的原回复补存。';
+            const user=chatHistory.value[journalQuestionIndex(index)];
+            if(!user||user.proactive||user.responseError||typeof user.content!=='string'||!user.id||!msg.id)
+                return '没有找到能配对的原消息，请核对这条回复和前面的提问。';
+            if(!journalRowOwned(user)||!journalRowOwned(msg))return '这轮有其他世界的来源标记，不能直接写入家庭手札。请核对原消息。';
+            return '';
+        }
         function cardPair(msg,index) {
-            const history=chatHistory.value, user=history[index-1];
-            if (!startupChatReady.value || storyBranchSwitching.value || isConversationBusy.value ||
-                activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID || !currentCharacter.value?.uuid ||
-                !msg?.id || history[index]!==msg || msg.role!=='assistant' || msg.proactive || msg.responseError ||
-                user?.role!=='user' || !user.id || user.proactive || typeof msg.content!=='string' ||
-                journalForeign(user) || journalForeign(msg) ||
-                journalForeign(history[index-2]) || localStorage.getItem('rp_hub_full_backup_pending_v1')) return null;
-            return user;
+            return cardProblem(msg,index)?null:chatHistory.value[journalQuestionIndex(index)];
         }
 
         // Parse only the source's static text in an inert template. Never attach card markup to a document.
-        function cardPlainText(content, legacy=false) {
+        function cardPlainText(content, legacy=false, whole=false) {
             const raw=stripUiTemplateUpdateBlock(parseCot(content).main);
             const template=document.createElement('template');
             template.innerHTML=raw;
@@ -7497,6 +7527,10 @@ const app = createApp({
                 const embedded=document.createElement('template');
                 embedded.innerHTML=frame.getAttribute('srcdoc');
                 frame.replaceWith(embedded.content);
+            }
+            if(whole)for(const form of fragment.querySelectorAll('form:not([hidden]):not([aria-hidden="true"])')){
+                if(form.style.display!=='none'&&!['hidden','collapse'].includes(form.style.visibility))
+                    form.replaceWith(...form.childNodes);
             }
             fragment.querySelectorAll('script,style,template,link,meta,head,title,iframe,object,embed,img,picture,video,audio,svg,math,canvas,noscript,form,button,input,textarea,[hidden],[aria-hidden="true"]').forEach(el=>el.remove());
             fragment.querySelectorAll('[style]').forEach(el=>{
@@ -7532,7 +7566,7 @@ const app = createApp({
                 // Do not depend on a particular card tag. Keep non-card narration
                 // outside distinct HTML cards out of the default selection.
                 const root=fragment.childElementCount===1 && fragment.firstElementChild;
-                if(root && root.matches('article,section,main,div,table,blockquote,ul,ol'))walk(root);
+                if(!whole && root && root.matches('article,section,main,div,table,blockquote,ul,ol'))walk(root);
                 else walk(fragment);
                 flush();
                 return lines.join('\n').trim();
@@ -7572,16 +7606,30 @@ const app = createApp({
             return {start:left,end:right};
         }
 
-        async function openJournalCard(msg,index) {
-            const user=cardPair(msg,index);
-            if(!user){showToast('这里只能补存原主线里完整的回复。','info');return;}
+        async function openJournalCard(msg,index,whole=false) {
             if(journalCardPicker.value?.saving)return;
+            const report=message=>{journalIssue.value={index,id:msg.id,message};};
+            journalIssue.value=null;
+            const problem=cardProblem(msg,index);
+            if(problem){report(problem);return;}
+            const question=journalQuestionIndex(index),user=chatHistory.value[question];
+            if([msg,user].some(row=>chatHistory.value.filter(m=>m.role===row.role&&String(m.id)===String(row.id)).length!==1)){
+                report('这轮的原消息标识有重复，暂时不能安全补存。');return;
+            }
+            if(journalCardPicker.value?.id===msg.id&&journalCardPicker.value.owner===currentCharacter.value.uuid){
+                const open=journalCardPicker.value;
+                if(whole&&!open.whole){
+                    open.whole=true;open.plain=cardPlainText(msg.content,false,true);
+                    open.start=-1;open.end=-1;
+                }
+                document.querySelector('.journal-card-recovery textarea')?.scrollIntoView({block:'center'});return;
+            }
             const owner=currentCharacter.value.uuid, html=msg.content, text=user.content;
-            const plain=cardPlainText(html),suggestion=proposedMeasurement(msg);
-            if(!plain && !suggestion){showToast('这条回复里没有可核对的文字。','info');return;}
-            const first=Math.max(0,index-16);
-            const rows=chatHistory.value.slice(first,index).map((m,i)=>({role:m.role,content:parseCot(String(m.content||'')).main,_sourceIndexes:[first+i]}));
-            const dates=FryChat.dateContext(chatHistory.value,index-1,journalForeign,rows);
+            const plain=cardPlainText(html,false,whole),suggestion=proposedMeasurement(msg);
+            if(!plain && !suggestion){report('这条回复没有可核对的静态正文，请检查原卡片是否完整。');return;}
+            const first=Math.max(0,question-15);
+            const rows=chatHistory.value.slice(first,question+1).map((m,i)=>({role:m.role,content:parseCot(String(m.content||'')).main,_sourceIndexes:[first+i]}));
+            const dates=FryChat.dateContext(chatHistory.value,question,m=>!journalRowOwned(m),rows);
             const days=[...new Set([...dates.days,dates.turnDay])].filter(FryJournal.date).sort();
             const today=calendarClock().display.localMinute.slice(0,10);
             const latestDay=[today,msg.shellSentAt?.localMinute?.slice(0,10),msg.realTimeDisplay?.localMinute?.slice(0,10)].filter(FryJournal.date).sort()[0];
@@ -7596,12 +7644,14 @@ const app = createApp({
                 if(anchored && !days.includes(anchored))days.push(anchored);
                 if(cardPair(msg,index)!==user || currentCharacter.value.uuid!==owner || msg.content!==html || user.content!==text)
                     throw Error('原对话已变化，请重新打开卡片核对');
-                journalCardPicker.value={id:msg.id,userId:String(user.id),owner,assistantHash,userHash,plain,dates,days,latestDay,
+                journalCardPicker.value={id:msg.id,whole,userId:String(user.id),owner,assistantHash,userHash,plain,dates,days,latestDay,
                     day:anchored||(days.length===1 ? days[0] : ''),action:'create',start:-1,end:-1,excerpt:'',feedback:'',saving:false,
                     weight:suggestion?.weight??'',length:suggestion?.length??'',proposed:!!suggestion,
                     measured:!!prior,revision:book.revision,entry:entry?.id,rev:entry?.rev,anchored:!!anchored,
                     noted:!!entry && !receipt.undone};
-            } catch(e){showToast(e.message || '暂时无法核对卡片原文，请重新打开','warning');}
+                await nextTick();
+                document.querySelector('.journal-card-recovery textarea')?.scrollIntoView({block:'center'});
+            } catch(e){report('暂时无法核对原文，请重新打开这条回复。');}
         }
 
         async function saveCardMeasurement(msg,index) {
@@ -7654,7 +7704,7 @@ const app = createApp({
 
         async function saveJournalSelection(msg,index) {
             const picker=journalCardPicker.value, user=cardPair(msg,index);
-            if(!picker || picker.saving)return;
+            if(!picker || picker.saving || picker.noted)return;
             picker.saving=true;
             const {day,action,excerpt}=picker;
             try {
@@ -7671,7 +7721,7 @@ const app = createApp({
                 picker.feedback='正在核对原文…';
                 const [a,u]=await Promise.all([sourceFingerprint(html),sourceFingerprint(text)]);
                 if(!stillCurrent() || a!==picker.assistantHash || u!==picker.userHash)throw Error('原消息已变化，请重新选取');
-                const original=cardPlainText(html);
+                const original=cardPlainText(html,false,picker.whole);
                 const range=journalSourceRange(original,picker);
                 if(!range)throw Error('请保留原卡片里连续的文字。可以调整空行，或重新选一段原文。');
                 const args={action,day,text:excerpt};
@@ -7680,7 +7730,7 @@ const app = createApp({
                 const ctx={world:'main',owner:picker.owner,source:picker.userId,today:picker.dates.turnDay,
                     journalDates,text,current:stillCurrent};
                 FryChat.groundedDay(ctx,args);
-                const cardSource={id:msg.id,fingerprint:a,layout:2,...range};
+                const cardSource={id:msg.id,fingerprint:a,layout:picker.whole?3:2,...range};
                 const draft=await keepJournalDraft(ctx,args,'原稿已保留，尚未写入手札',action==='append',false,cardSource,user);
                 if(!draft || !stillCurrent())throw Error('原对话已变化，请核对原稿后再试');
                 await retryJournalDraft(user,draft);
@@ -7835,11 +7885,11 @@ const app = createApp({
         }
 
         async function retryJournalDraft(msg, draft) {
-            if (journalRecoveryBusy.value || isConversationBusy.value || draft.status || draft.readOnly) return;
+            if (!msg || journalRecoveryBusy.value || isConversationBusy.value || draft.status || draft.readOnly) return;
             journalRecoveryBusy.value = draft.id;
             const text = msg.content;
             const cardSource = draft.cardSource;
-            const index = cardSource ? chatHistory.value.indexOf(msg)+1 : -1;
+            const index = cardSource ? chatHistory.value.findIndex(row=>row.role==='assistant'&&row.id===cardSource.id) : -1;
             const assistant = cardSource ? chatHistory.value[index] : null;
             const original = assistant?.content;
             const current = () => (!cardSource || (assistant?.id===cardSource.id && assistant.content===original &&
@@ -7847,14 +7897,14 @@ const app = createApp({
                 activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && currentCharacter.value?.uuid === draft.owner &&
                 chatHistory.value.includes(msg) && msg.role === 'user' && String(msg.id) === draft.source &&
                 msg.content === text && msg.journalDrafts?.includes(draft) && !msg.worldDiscussion &&
-                !CoupleCalendarChat.offWorld(parseCot(String(text)).main,storyBranches.value) &&
+                (cardSource || !CoupleCalendarChat.offWorld(parseCot(String(text)).main,storyBranches.value)) &&
                 !localStorage.getItem('rp_hub_full_backup_pending_v1');
             try {
                 if (!current() || await sourceFingerprint(text) !== draft.fingerprint || !current())
                     throw Error('原消息或主线已变化。可展开并复制留言原稿。');
                 if (cardSource) {
-                    const legacy=cardSource.layout!==2;
-                    const selected=cardPlainText(original,legacy).slice(cardSource.start,cardSource.end);
+                    const legacy=![2,3].includes(cardSource.layout);
+                    const selected=cardPlainText(original,legacy,cardSource.layout===3).slice(cardSource.start,cardSource.end);
                     const matches=legacy ? selected===draft.args.text : compactLines(selected)===compactLines(draft.args.text);
                     if(!matches || await sourceFingerprint(original)!==cardSource.fingerprint || !current())
                         throw Error('原卡片已变化。已选原稿仍可复制。');
@@ -10908,7 +10958,7 @@ const app = createApp({
         };
 
         return {
-            ...shells,momPicker,openMomNote,selectMomNote,saveMomNote,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
+            ...shells,journalIssue,momPicker,openMomNote,selectMomNote,saveMomNote,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
             awayFromBottom,layoutLatest,jumpLatest,locateOriginalChat,locationOrigin,returnLocationWorld,navigateResidence, enterResidenceBranch, manageResidenceBranch, showResidenceCreate, createResidenceBranch, renameResidenceBranch, deleteResidenceBranch, openResidenceEntry,
