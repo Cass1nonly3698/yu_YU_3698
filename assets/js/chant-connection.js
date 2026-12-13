@@ -5,7 +5,7 @@ window.ChantConnection=(()=>{
   const origin=new URL(meta.content,location.origin).origin;
   if(!origin.startsWith('https://') && location.hostname!=='127.0.0.1')return null;
   const name='ChantAccess:'+new URL('./',location.href).pathname;
-  let state, opening;
+  let state, opening, calendarAccess=false;
   const bytes64=a=>btoa(String.fromCharCode(...a)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
   function storage(value){
     return new Promise((resolve,reject)=>{
@@ -24,6 +24,19 @@ window.ChantConnection=(()=>{
   async function request(path,options={}){
     if(!/^\/chant-(api|social|family)\/[\w/-]+$/.test(path))throw Error('地址不正确。');
     await load();
+    // Direct chat may use the same individually released facts as social, never the calendar.
+    if(calendarAccess && options.method==='POST' && /^\/chant-api\/(dialogue(-photo)?|reply\/[\w-]+)$/.test(path) && main()){
+      try{
+        const consent=await api('/chant-api/sharing');
+        if(consent.incoming && !consent.paused){
+          const todayCalendar=await calendar(true);
+          if(todayCalendar.length && main()){
+            const json=JSON.stringify({...JSON.parse(options.body),todayCalendar:todayCalendar.slice(0,3)});
+            if(new TextEncoder().encode(json).length<32768)options={...options,body:json};
+          }
+        }
+      }catch{ /* No verified context. Send only the original message. */ }
+    }
     const headers=new Headers(options.headers);
     headers.delete('X-Chant-Preview-Key');
     if(state.token)headers.set('Authorization','Bearer '+state.token);
@@ -54,6 +67,7 @@ window.ChantConnection=(()=>{
   async function session(){
     const current=await api('/chant-family/session');
     if(state.family!==current.family||state.remoteOwner!==current.owner)throw Error('这台设备的家庭资料不匹配。');
+    calendarAccess=!!current.grants?.some(g=>g.kind==='calendar' && g.actor==='qi' && g.fields?.includes('date'));
     ChantGroups.configure(current.directory);
     return {...current,owner:state.owner};
   }
@@ -97,24 +111,35 @@ window.ChantConnection=(()=>{
     const app=current();
     return app?.currentCharacter?.uuid===owner()&&app.activeStoryBranchId==='main'&&!localStorage.getItem('rp_hub_full_backup_pending_v1')?app:null;
   }
-  async function calendar(){
+  async function calendar(direct=false){
     if(!main())return [];
     const {grants}=await session();
     const result=[];
+    const target=owner();
     const data=await CoupleCalendar.read(RPHubStorage.getMainDb());
     const index=CoupleCalendar.index(data,owner());
+    const today=main()?.calendarClock?.()?.display?.localMinute?.slice(0,10);
+    let occurrences;
     for(const g of grants.filter(g=>g.kind==='calendar')){
+      if(direct && (g.actor!=='qi'||!g.fields.includes('date')))continue;
       const record=index.get(g.sourceId);
       if(record?.rev!==g.revision)continue;
-      const event=CoupleCalendar.occurrence(record,g.year);
-      if(!event)continue;
+      let event;
+      if(CoupleCalendar.series(record)){
+        if(!CoupleCalendar.validDate(today) || g.year && g.year!==Number(today.slice(0,4)))continue;
+        occurrences??=CoupleCalendar.query(data,owner(),{from:today,to:today});
+        const matching=occurrences.filter(e=>e.id===g.sourceId);
+        if(matching.length!==1)continue;
+        event=matching[0];
+      }else event=CoupleCalendar.occurrence(record,g.year);
+      if(!event || direct && (event.date!==today || event.status!=='已约定'))continue;
       const phase={'待确认':'计划中','已约定':g.postponedFromRevision?'已延期':'已确认','已取消':'已取消','已完成':'已发生'}[event.status];
       const facts={title:event.title,phase};
       if(g.fields.includes('date')&&event.date)facts.date=event.date;
       if(facts.date&&g.fields.includes('time')&&event.time&&event.zone)Object.assign(facts,{time:event.time,zone:event.zone});
       if(await digest(JSON.stringify(facts))===g.digest)result.push({actor:g.actor,sourceId:g.sourceId,revision:g.revision,facts});
     }
-    return main()?result.slice(0,16):[];
+    return main() && target===owner()?result.slice(0,16):[];
   }
   // This queue is scoped to the local character. Raw turns and revision hashes never
   // leave the device. Only an acknowledged consent epoch can create a new item.

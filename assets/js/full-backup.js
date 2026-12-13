@@ -105,7 +105,133 @@
         fail('FORMAT', '未知的数据格式');
     }
     const canonical = value => JSON.stringify(pack(value));
-    const same = (a, b) => canonical(a) === canonical(b);
+    // V2. A small, authenticated stream of typed values; no archive-sized JSON,
+    // Base64 string, UTF-8 conversion or single WebCrypto operation.
+    const BLOCK=1024*1024, SLICE=65536, magic='RPHUB2\r\n';
+    const bytesOf=x=>new Uint8Array(x.buffer||x,x.byteOffset||0,x.byteLength);
+    const textEncoder=new TextEncoder(), textDecoder=new TextDecoder('utf-8',{fatal:true});
+    const typed={Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array};
+    const broken=()=>fail('FORMAT','备份文件损坏或不完整，请重新选取原文件。');
+    // Each traversal owns its scratch space. Consumers copy a yielded line
+    // into the current frame (or only count it) before requesting another.
+    function mark(scratch,...args){
+        const line=JSON.stringify(args)+'\n';
+        if(!textEncoder.encodeInto)return textEncoder.encode(line);
+        const need=line.length*3;
+        if(!scratch.bytes||scratch.bytes.length<need)scratch.bytes=new Uint8Array(Math.max(4096,need));
+        const {written,read}=textEncoder.encodeInto(line,scratch.bytes);
+        if(read!==line.length)broken();
+        return scratch.bytes.subarray(0,written);
+    }
+    function* pieces(v,depth=0,scratch={}){
+        if(depth>100)fail('FORMAT','数据嵌套过深');
+        if(typeof v==='string'&&v.length>SLICE){
+            yield mark(scratch,'s');
+            for(let i=0;i<v.length;i+=SLICE)yield mark(scratch,'p',v.slice(i,i+SLICE));
+            yield mark(scratch,'end');
+        }else if(v instanceof ArrayBuffer||ArrayBuffer.isView(v)){
+            const name=v instanceof ArrayBuffer?'buffer':v.constructor.name;
+            if(name!=='buffer'&&!Object.hasOwn(typed,name))fail('FORMAT','不支持的向量格式');
+            const b=bytesOf(v);
+            yield mark(scratch,'b',name);
+            for(let i=0;i<b.length;i+=SLICE){
+                const part=b.subarray(i,i+SLICE);
+                yield mark(scratch,'raw',part.length);yield part;
+            }
+            yield mark(scratch,'end');
+        }else if(Array.isArray(v)){
+            yield mark(scratch,'a');
+            for(const item of v)yield* pieces(item,depth+1,scratch);
+            yield mark(scratch,'end');
+        }else if(object(v)&&!(v instanceof Date)){
+            if(![Object.prototype,null].includes(Object.getPrototypeOf(v)))fail('FORMAT','不支持的数据类型');
+            yield mark(scratch,'o');
+            for(const k of Object.keys(v).sort()){
+                yield* pieces(k,depth+1,scratch);
+                yield* pieces(v[k],depth+1,scratch);
+            }
+            yield mark(scratch,'end');
+        }else yield mark(scratch,'v',pack(v,depth));
+    }
+    // Both consumers await WebCrypto before requesting the next view.
+    // Keep one block per iterator instead of waiting for GC after each chunk.
+    function* blocks(v,out=new Uint8Array(BLOCK)){
+        let n=0;
+        for(const part of pieces(v)){
+            if(n+part.length>BLOCK){yield out.subarray(0,n);n=0}
+            out.set(part,n);n+=part.length;
+        }
+        if(n)yield out.subarray(0,n);
+    }
+    function reader(){
+        let root,filled=false,raw=0;
+        const stack=[];
+        function add(v){
+            const parent=stack.at(-1);
+            if(!parent){if(filled)broken();root=v;filled=true;return}
+            if(parent.t==='a'){parent.v.push(v);return}
+            if(parent.t!=='o')broken();
+            if(parent.key===null){
+                if(typeof v!=='string'||Object.hasOwn(parent.v,v))broken();
+                parent.key=v;
+            }else{
+                Object.defineProperty(parent.v,parent.key,{value:v,configurable:true,enumerable:true,writable:true});
+                parent.key=null;
+            }
+        }
+        return {feed(chunk){
+            for(let i=0;i<chunk.length;){
+                const top=stack.at(-1);
+                if(raw){
+                    if(i+raw>chunk.length)broken();
+                    top.v.push(chunk.slice(i,i+raw));i+=raw;raw=0;continue;
+                }
+                const j=chunk.indexOf(10,i);if(j<0)broken();
+                const arr=JSON.parse(textDecoder.decode(chunk.subarray(i,j)));i=j+1;
+                if(!Array.isArray(arr))broken();
+                const [t,arg]=arr;
+                if(t==='end'){
+                    if(!top||top.key!==null)broken();
+                    stack.pop();
+                    if(top.t==='b'){
+                        const buf=new Uint8Array(top.v.reduce((n,p)=>n+p.length,0));
+                        let pos=0;for(const p of top.v){buf.set(p,pos);pos+=p.length}
+                        add(top.name==='buffer'?buf.buffer:new typed[top.name](buf.buffer));
+                    }else add(top.t==='s'?top.v.join(''):top.v);
+                }else if(t==='raw'){
+                    if(top?.t!=='b'||!Number.isInteger(arg)||arg<1||arg>SLICE)broken();
+                    raw=arg;
+                }else if(t==='p'){
+                    if(top?.t!=='s'||typeof arg!=='string')broken();top.v.push(arg);
+                }else if(t==='v')add(unpack(arg));
+                else if(['o','s','a','b'].includes(t)){
+                    if(stack.length>101||(t==='b'&&arg!=='buffer'&&!Object.hasOwn(typed,arg)))broken();
+                    stack.push({t,name:arg,v:t==='o'?{}:[],key:null});
+                }else broken();
+            }
+        },done(){if(raw||!filled||stack.length)broken();return root}};
+    }
+    function measure(x,stop=Infinity){
+        let n=0;for(const b of pieces(x)){n+=b.length;if(n>stop)break}return n;
+    }
+    function compact(x){return measure(x,2*BLOCK)<=2*BLOCK}
+    function equal(a,b){
+        if(a===b)return true;
+        if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+        if(a instanceof Date||b instanceof Date)return a instanceof Date&&b instanceof Date&&a.getTime()===b.getTime();
+        const binary=v=>v instanceof ArrayBuffer||ArrayBuffer.isView(v);
+        if(binary(a)||binary(b)){
+            if(!binary(a)||!binary(b)||a.constructor!==b.constructor||a.byteLength!==b.byteLength)return false;
+            const p=bytesOf(a),q=bytesOf(b);for(let i=0;i<p.length;i++)if(p[i]!==q[i])return false;
+            return true;
+        }
+        if(Array.isArray(a)!==Array.isArray(b))return false;
+        if(Array.isArray(a))return a.length===b.length&&a.every((v,i)=>equal(v,b[i]));
+        const k=Object.keys(a);return k.length===Object.keys(b).length&&k.every(n=>Object.hasOwn(b,n)&&equal(a[n],b[n]));
+    }
+    const same=equal;
+
+
     const logical = key => key.startsWith('silly_tavern_') ? 'rp_hub_' + key.slice(13) : key;
     function counts(snapshot) {
         const out = { characters: 0, branches: 0, messages: 0, summaries: 0, compressed: 0, vectors: 0, worldinfo: 0, presets: 0, letters: 0, records: snapshot.records.length };
@@ -206,10 +332,10 @@
         if (!object(snapshot) || snapshot.schema !== 1 || !Array.isArray(snapshot.records) || !Array.isArray(snapshot.local)) fail('FORMAT', '未知备份版本或结构');
         if (Object.keys(snapshot).sort().join(',') !== 'local,records,schema') fail('FORMAT', '备份含未知的数据分区');
         if (snapshot.records.length > 100000 || snapshot.local.length > 100000) fail('FORMAT', '记录数量异常');
-        const seen = new Set(), locals = new Set(), records = new Map();
+        const seen = new Set(), locals = new Set(), records = new Map(), scratch={};
         for (const r of snapshot.records) {
             if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !allowed(r.key) || seen.has(r.key)) fail('FORMAT', '含有未知、受保护或重复的数据键');
-            seen.add(r.key); records.set(r.key, r.value); pack(r.value);
+            seen.add(r.key); records.set(r.key, r.value); for(const _ of pieces(r.value,0,scratch)){ /* validate without constructing an encoded tree */ }
         }
         for (const r of snapshot.local) {
             if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !allowedLocal(r.key) || locals.has(r.key) || typeof r.value !== 'string') fail('FORMAT', '本地设置格式无效');
@@ -293,13 +419,105 @@
             estimate: () => globalThis.navigator?.storage?.estimate?.(), ...options };
         const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', { fatal: true });
         const hash = async value => b64(new Uint8Array(await env.crypto.subtle.digest('SHA-256', encoder.encode(canonical(value)))));
-        const fingerprint = s => hash({ records: [...s.records].sort((a, b) => a.key.localeCompare(b.key)), local: [...s.local].sort((a, b) => a.key.localeCompare(b.key)) });
-        async function exclusive(fn) {
+        const prefix=textEncoder.encode(magic);
+        function parameters(header,n,last){
+            if(n>=2**32)fail('SIZE','文件分块编号超出加密范围，已停止。');
+            const iv=new Uint8Array(12);iv.set(header.subarray(25,33));
+            new DataView(iv.buffer).setUint32(8,n);
+            return {name:'AES-GCM',iv,additionalData:new Uint8Array([...header,last?1:0]),tagLength:128};
+        }
+        async function encryptParts(value,password,kind){
+            const header=new Uint8Array(33);
+            header.set(prefix);header[8]=kind==='journal'?2:1;
+            env.crypto.getRandomValues(header.subarray(9));
+            const key=await keyFor(password,header.subarray(9,25));
+            const parts=[header];let n=0;
+            async function write(chunk,last){
+                const cipher=await env.crypto.subtle.encrypt(parameters(header,n++,last),key,chunk);
+                const length=new Uint8Array(4);new DataView(length.buffer).setUint32(0,cipher.byteLength);
+                parts.push(length,cipher);
+                if(parts.length>=17)parts.splice(0,parts.length,new Blob(parts));
+                if(kind==='backup'&&!last)env.progress?.('正在分块加密，已完成 '+n+' 块…');
+            }
+            for(const b of blocks(value))await write(b,false);
+            await write(new Uint8Array(0),true);
+            return new Blob(parts,{type:'application/octet-stream'});
+        }
+        async function decryptParts(file,password,kind){
+            if(file.size<53)broken();
+            const header=new Uint8Array(await file.slice(0,33).arrayBuffer());
+            if(!prefix.every((v,i)=>header[i]===v)||header[8]!== (kind==='journal'?2:1))broken();
+            const key=await keyFor(password,header.subarray(9,25));
+            let offset=33,n=0;
+            const values=reader();
+            while(offset+20<=file.size){
+                const size=new DataView(await file.slice(offset,offset+4).arrayBuffer()).getUint32(0);
+                offset+=4;
+                if(size<16||size>BLOCK+16||offset+size>file.size)broken();
+                const cipher=await file.slice(offset,offset+size).arrayBuffer();
+                offset+=size;
+                let plain;
+                try{plain=await env.crypto.subtle.decrypt(parameters(header,n++,size===16),key,cipher)}
+                catch{fail('DECRYPT','密码错误或文件已损坏，未通过分块校验。')}
+                if(size===16){
+                    if(offset!==file.size)broken();
+                    return values.done();
+                }
+                try{values.feed(new Uint8Array(plain))}catch{broken()}
+                if(kind==='backup')env.progress?.('正在解密核对，已完成 '+Math.floor(offset/file.size*100)+'%…');
+            }
+            broken();
+        }
+        const order=s=>({records:[...s.records].sort((a,b)=>a.key.localeCompare(b.key)),local:[...s.local].sort((a,b)=>a.key.localeCompare(b.key))});
+        const legacyFingerprint=s=>hash(order(s));
+        async function fingerprint(s){
+            const value=order(s);
+            if(compact(value))return hash(value);
+            const pending=new Uint8Array(32+BLOCK),digest=pending.subarray(0,32);
+            for(const block of blocks(value,pending.subarray(32))){
+                digest.set(new Uint8Array(await env.crypto.subtle.digest('SHA-256',pending.subarray(0,32+block.length))));
+            }
+            return 'v2:'+b64(digest);
+        }
+        async function readEnvelope(value,password,kind){
+            if(value instanceof Blob){
+                const sig=new Uint8Array(await value.slice(0,8).arrayBuffer());
+                if(prefix.every((v,i)=>v===sig[i]))return decryptParts(value,password,kind);
+                if(value.size>MAX_FILE_BYTES)broken();
+                value=await value.text();
+            }
+            return unseal(value,password,kind);
+        }
+        // Store each large changed value once, and reference original records by key.
+        function compactJob(job){
+            const delta=(rows,old)=>rows.map(r=>!r.absent&&old.some(x=>x.key===r.key&&same(x.value,r.value))?{key:r.key,prior:true}:r);
+            const {after,...rest}=job;
+            return {...rest,deltaVersion:2,undo:delta(job.undo,job.before.records),undoLocal:delta(job.undoLocal,job.before.local)};
+        }
+        function inflateJob(j){
+            if(!j.deltaVersion)return j;
+            if(j.deltaVersion!==2)broken();
+            const build=(rows,updates)=>{
+                const map=new Map(rows.map(r=>[r.key,r]));
+                for(const r of updates)r.absent?map.delete(r.key):map.set(r.key,r);
+                return [...map.values()].sort((a,b)=>a.key.localeCompare(b.key));
+            };
+            const original=(rows,old)=>rows.map(r=>r.prior?old.find(x=>x.key===r.key):r);
+            j.after={schema:1,records:build(j.before.records,j.writes),local:build(j.before.local,j.writesLocal)};
+            j.undo=original(j.undo,j.before.records);j.undoLocal=original(j.undoLocal,j.before.local);
+            return j;
+        }
+
+
+        async function exclusive(fn,restore=false) {
             if (!env.locks?.request) fail('LOCK_UNAVAILABLE', '此浏览器缺少安全恢复所需的跨窗口锁，请先升级浏览器');
-            return env.locks.request(LOCK, { mode: 'exclusive', ifAvailable: true }, lock => {
+            const run=lock=>{
                 if (!lock) fail('BUSY', '请关闭其他新家窗口或正在运行的备份，再重试');
                 return fn();
-            });
+            };
+            if(typeof window!=='undefined'&&window.frameElement&&window.parent.RPHubBackupGate?.borrow)
+                return window.parent.RPHubBackupGate.borrow(window.frameElement,run,restore);
+            return env.locks.request(LOCK,{mode:'exclusive',ifAvailable:true},run);
         }
         function openDB(name, createJournal = false) {
             return new Promise((resolve, reject) => {
@@ -326,6 +544,14 @@
                     tx.oncomplete = () => resolve(result); tx.onerror = tx.onabort = () => reject(new BackupError('DATABASE', '只读资料检查失败'));
                 });
             } finally { db.close(); }
+        }
+        async function primaryRecordKeys(){
+            if(!await exists(MAIN))return new Set();
+            const db=await openDB(MAIN);
+            try{return await new Promise((ok,no)=>{
+                const r=db.transaction('store','readonly').objectStore('store').getAllKeys();
+                r.onsuccess=()=>ok(new Set(r.result));r.onerror=()=>no(r.error);
+            })}finally{db.close()}
         }
         async function verifyShellImages(snapshot){
             for(const {key,value} of snapshot.records)if(isMedia(key)){
@@ -411,15 +637,22 @@
                 if (env.localStorage.getItem(PENDING)) fail('PENDING', '请先处理上次未完成的恢复');
                 const data = await capture();
                 const archive = { formatVersion: 1, snapshotId: env.crypto.randomUUID(), createdAt: Date.now(), sourceVersion: 'vault-novel-library-1', data, digest: await fingerprint(data) };
-                return { text: await seal(archive, password, 'backup'), counts: counts(data), snapshotId: archive.snapshotId };
+                const result={counts:counts(data),snapshotId:archive.snapshotId};
+                if(!compact(archive)){
+                    archive.formatVersion=2;
+                    return {...result,blob:await encryptParts(archive,password,'backup')};
+                }
+                return {...result,text:await seal(archive,password,'backup')};
             });
         }
         async function decrypt(text, password) {
-            const archive = await unseal(text, password, 'backup');
-            if (!object(archive) || Object.keys(archive).sort().join(',') !== 'createdAt,data,digest,formatVersion,snapshotId,sourceVersion' || archive.formatVersion !== 1 || typeof archive.snapshotId !== 'string' || !Number.isSafeInteger(archive.createdAt)) fail('FORMAT', '未知备份内容版本');
+            const archive = await readEnvelope(text, password, 'backup');
+            if (!object(archive) || Object.keys(archive).sort().join(',') !== 'createdAt,data,digest,formatVersion,snapshotId,sourceVersion' || ![1,2].includes(archive.formatVersion) || typeof archive.snapshotId !== 'string' || !Number.isSafeInteger(archive.createdAt)) fail('FORMAT', '未知备份内容版本');
             validate(archive.data);
             await verifyShellImages(archive.data);
-            if (await fingerprint(archive.data) !== archive.digest) fail('INTEGRITY', '资料完整性校验未通过（CONTENT_DIGEST）');
+            const digest=await fingerprint(archive.data);
+            if(archive.formatVersion===1&&digest.startsWith('v2:')&&await legacyFingerprint(archive.data)===archive.digest)archive.digest=digest;
+            if (digest !== archive.digest) fail('INTEGRITY', '资料完整性校验未通过（CONTENT_DIGEST）');
             return archive;
         }
         const hasTimePreference = settings => object(settings) && Object.hasOwn(settings, 'realTimePreference');
@@ -530,7 +763,7 @@
                     changes, counts: counts(archive.data), keepsTimePreference };
                 const estimate = await env.estimate?.();
                 const available = estimate && Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage) ? Math.max(0, estimate.quota - estimate.usage) : null;
-                const required = changes.length ? encoder.encode(canonical({ before, after })).length * 3 + 65536 : 0;
+                const required = changes.length ? measure(before)+2*measure(changes.filter(c=>!c.absent).map(c=>after[c.type].find(r=>r.key===c.key)))+65536 : 0;
                 if (available !== null && available < required) fail('QUOTA', '预检发现可用空间不足以保留加密回退记录，未开始恢复');
                 plan.capacity = { available, required };
                 plan.planDigest = await hash({ source: archive.digest, target: plan.targetDigest, after: plan.afterDigest, changes });
@@ -542,7 +775,12 @@
             try { return await new Promise((resolve, reject) => {
                 const tx = action === 'get' ? db.transaction('jobs', 'readonly') : db.transaction('jobs', 'readwrite', { durability: 'strict' }), store = tx.objectStore('jobs');
                 const req = action === 'get' ? store.get(record) : action === 'put' ? store.put(record) : store.delete(record);
-                tx.oncomplete = () => resolve(req.result); tx.onerror = tx.onabort = () => reject(new BackupError('JOURNAL', '加密回退记录未能安全保存或读取'));
+                tx.oncomplete = () => resolve(req.result);
+                tx.onerror = tx.onabort = e => {
+                    const quota=e.target?.error?.name==='QuotaExceededError'||tx.error?.name==='QuotaExceededError';
+                    if (action==='put'&&quota) return reject(new BackupError('QUOTA','浏览器没有足够空间保存回退记录，尚未写入。请保留原文件，关闭其他窗口，待空间可用后再试。'));
+                    reject(new BackupError('JOURNAL','加密回退记录未能安全保存或读取'));
+                };
             }); } finally { db.close(); }
         }
         async function writeMain(entries, job) {
@@ -650,16 +888,18 @@
                 const expectedChanges = listChanges(before,after);
                 if (!same(expectedChanges, plan.changes) || await hash({ source: plan.archive.digest, target: plan.targetDigest, after: plan.afterDigest, changes: expectedChanges }) !== plan.planDigest) fail('INTEGRITY', '预检确认清单已变化');
                 if (!plan.changes.length) return { status: 'unchanged', counts: counts(after) };
-                const raw = new Map((await read(MAIN)).map(r => [r.key, r.value]));
+                const raw = new Map();
+                const primaryKeys=await primaryRecordKeys();
+                for(const r of before.records)if(primaryKeys.has(r.key)||r.key===PROFILE)raw.set(r.key,r.value);
                 for(const r of before.records)if(isMedia(r.key))raw.set(r.key,r.value);
                 const job = { id: env.crypto.randomUUID(), before, after, beforeDigest: plan.targetDigest, afterDigest: plan.afterDigest,
                     writes: plan.changes.filter(c => c.type === 'records').map(c => c.absent ? {key:c.key,absent:true} : after.records.find(r => r.key === c.key)),
                     writesLocal: plan.changes.filter(c => c.type === 'local').map(c => after.local.find(r => r.key === c.key)),
                     undo: plan.changes.filter(c => c.type === 'records').map(c => raw.has(c.key) ? { key: c.key, value: raw.get(c.key) } : { key: c.key, absent: true }),
                     undoLocal: plan.changes.filter(c => c.type === 'local').map(c => { const value = env.localStorage.getItem(c.key); return value === null ? { key: c.key, absent: true } : { key: c.key, value }; }) };
-                const envelope = await seal(job, password, 'journal');
+                const envelope = await encryptParts(compactJob(job), password, 'journal');
                 const estimate = await env.estimate?.();
-                if (estimate && Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage) && estimate.quota - estimate.usage < encoder.encode(envelope).length + encoder.encode(canonical(job.writes)).length) fail('QUOTA', '可用空间不足以同时保留资料与加密回退记录，未开始恢复');
+                if (estimate && Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage) && estimate.quota - estimate.usage < envelope.size + measure(job.writes)) fail('QUOTA', '可用空间不足以同时保留资料与加密回退记录，未开始恢复');
                 await journal('put', { id: job.id, envelope });
                 try { env.localStorage.setItem(PENDING, job.id); } catch (_) { await journal('delete', job.id); fail('QUOTA', '无法保存恢复状态，未开始恢复'); }
                 try { return await apply(job); }
@@ -668,7 +908,7 @@
                     try { await rollback(job); } catch (_) { fail('RECOVERY_REQUIRED', '恢复未完成；加密回退记录已保留，请使用同一密码继续或回退'); }
                     fail('ROLLED_BACK', '恢复未完成，已核对并回退到恢复前资料；原推送身份未触碰');
                 }
-            });
+            },true);
         }
         async function recover(password, mode = 'resume') {
             return exclusive(async () => {
@@ -677,7 +917,11 @@
                 if (!id) return { status: 'nothing-pending' };
                 const saved = await journal('get', id);
                 if (!saved) fail('JOURNAL', '恢复记录缺失，请保留当前资料及原备份文件');
-                const job = await unseal(saved.envelope, password, 'journal');
+                const job = inflateJob(await readEnvelope(saved.envelope, password, 'journal'));
+                if(!job.deltaVersion){
+                    if(job.beforeDigest!==await legacyFingerprint(job.before)||job.afterDigest!==await legacyFingerprint(job.after))broken();
+                    job.beforeDigest=await fingerprint(job.before);job.afterDigest=await fingerprint(job.after);
+                }else if(job.beforeDigest!==await fingerprint(job.before)||job.afterDigest!==await fingerprint(job.after))broken();
                 if (job.id !== id) fail('INTEGRITY', '恢复记录标识不匹配');
                 return mode === 'rollback' ? rollback(job) : apply(job);
             });

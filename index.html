@@ -12,7 +12,7 @@
             if (event.persisted) window.dispatchEvent(new Event('an-residence-cached-return'));
         });
     </script>
-    <script src="assets/js/full-backup-gate.js"></script>
+    <script src="assets/js/full-backup-gate.js?v=vault-parts-1"></script>
     <link rel="preload" as="script" href="assets/js/local-opening.js?v=4">
     <script src="assets/js/theme.js"></script>
     <meta name="viewport"
@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
     <link rel="stylesheet" href="assets/css/couple-calendar.css?v=6">
 <link rel="stylesheet" href="assets/css/weather-meter.css?v=1">
-<link rel="stylesheet" href="./chant/public/bridge.css"><script src="./assets/js/chant-history.js"></script><script src="./assets/js/chant-long-memory.js"></script><script src="./assets/js/chant-groups.js"></script><script src="./assets/js/chant-archive.js"></script><meta name="chant-service" content="https://chant.ourshore.love"><script src="./assets/js/chant-connection.js?v=20261213c"></script><script src="./assets/js/chant-bridge.js"></script>
+<link rel="stylesheet" href="./chant/public/bridge.css"><script src="./assets/js/chant-history.js"></script><script src="./assets/js/chant-long-memory.js"></script><script src="./assets/js/chant-groups.js"></script><script src="./assets/js/chant-archive.js"></script><meta name="chant-service" content="https://chant.ourshore.love"><script src="./assets/js/chant-connection.js?v=series-1"></script><script src="./assets/js/chant-bridge.js"></script>
     <style>
       .journal-card-recovery > .cal-receipt.journal-editor {gap:8px;grid-template-columns:minmax(0,1fr)}
       .journal-editor textarea,.journal-editor select,.journal-editor input {font-size:16px;color:#293e50;background:#fff;min-width:0;max-width:100%;border-radius:7px;padding:6px 8px}
@@ -68,6 +68,29 @@
 #memory-repair .do{width:100%;border-radius:9px;background:#f5e3e9;font-weight:500}
 #memory-repair button:disabled{opacity:.48}
 #memory-repair details{border-bottom:1px solid #eae5e0;padding:4px 0}
+</style>
+<style>
+#manual-journal{width:min(92vw,460px);max-height:86dvh;overflow:auto;overscroll-behavior:contain;margin:auto;padding:0 16px 15px;border:none;border-radius:15px;background:#fcfbfa;color:#484541;font-size:15px;line-height:1.65}
+#manual-journal::backdrop{background:#22304663}
+#manual-journal header{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;background:#fcfbfa;min-height:52px;z-index:2}
+#manual-journal fieldset{min-width:0}
+#manual-journal :is(input,textarea,select){display:block;min-width:0;width:100%;max-width:100%;font-size:16px;min-height:41px;line-height:1.78;border:1px solid #ded9d4;background:white;color:#484541;padding:6px 9px;border-radius:8px;margin:5px 0 12px;user-select:text;-webkit-user-select:text;white-space:pre-wrap}
+#manual-journal button,#manual-journal summary{min-height:44px;color:#a65374;padding:9px 0}
+#manual-journal .do{width:100%;background:#f5e3e9;border-radius:10px}
+#manual-journal :disabled{opacity:.55}
+#manual-journal p{margin:9px 0}
+#app:has(.family-calendar .cal-form) .an-floating-navigation{visibility:hidden}
+#manual-journal textarea.mom-ink{font:21px/1.6 FryMomLocal,"Kaiti SC",serif;color:#c47791}
+#manual-journal textarea.dad-ink{font:20px/1.78 FryDadLocal,"Kaiti SC",serif;color:#48799d}
+#manual-journal textarea:focus{outline:1px solid #c47791}
+#manual-journal small{display:block;margin:5px 0;color:#756e69}
+.an-root .message-action-bar .message-action-button svg{width:16px;height:16px;stroke-width:1.85}
+.an-root .message-action-bar .message-action-button:not(.picked){color:var(--c-text-3)}
+@media (pointer:coarse),(max-width:520px){
+#app .message-action-bar .message-action-button{min-width:0;width:clamp(34px,9.2vw,40px);height:36px;flex:0 1 auto}
+#app .message-action-bar{gap:0;max-width:calc(100vw - 70px);width:max-content}
+#app .message-action-bar .message-action-button svg{flex:none;width:16px;height:16px;stroke-width:1.85}
+}
 </style>
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
@@ -600,6 +623,48 @@
                 <archive-cabinet @locate-chat="locateOriginalChat" v-if="currentView==='cabinet' || currentView==='cabinet-source'" :view="currentView" :owner="currentCharacter?.uuid" @back="goBackResidence" @source="currentView='cabinet-source'"></archive-cabinet>
             </keep-alive>
             <!-- Chat View -->
+                        <dialog id="manual-journal" aria-labelledby="manual-title" @cancel.prevent="!manualEntry?.busy&&closeManual()">
+                <template v-if="manualEntry">
+                    <header><strong id="manual-title">{{manualEntry.mom?'补存留言':'补存手札'}}</strong>
+                        <button type="button" @click="closeManual" :disabled="manualEntry.busy">关闭</button>
+                    </header>
+                    <fieldset v-if="manualEntry.loaded" :disabled="manualEntry.busy">
+                        <template v-if="!manualEntry.noted">
+                            <label>长按选取{{manualEntry.mom?'妈咪':'爹地'}}的原话
+                                <textarea readonly rows="4" :value="manualEntry.plain" @select="manualSelect($event.target)" @selectionchange="manualSelect($event.target)" @touchend="manualSelect($event.target)" @keyup="manualSelect($event.target)" @blur="manualSelect($event.target)"></textarea>
+                            </label>
+                            <label>待补存原文 · {{Array.from(manualEntry.excerpt).length}} 字
+                                <textarea rows="4" v-model="manualEntry.excerpt" :class="manualEntry.mom?'mom-ink':'dad-ink'" @input="manualEntry.feedback=''"></textarea>
+                            </label>
+                            <label>写入方式<select v-model="manualEntry.action" @change="manualEntry.target=''">
+                                <option value="create">新写一篇</option><option value="append">补写已有篇目</option>
+                            </select></label>
+                        </template>
+                        <p v-else>这条留言已经记在手札里了。</p>
+                        <label>记录日期<input type="date" v-model="manualEntry.day" :max="manualEntry.latest" :disabled="manualEntry.anchored" @change="manualEntry.target=''"></label>
+                        <label v-if="manualEntry.action==='append'&&!manualEntry.noted">选择篇目
+                            <select v-model="manualEntry.target" @change="chooseManualTarget">
+                                <option value="">请选择手札</option>
+                                <option v-for="e in manualEntry.entries.filter(x=>!manualEntry.day||x.day===manualEntry.day)" :key="e.id" :value="e.id">{{e.label}}</option>
+                            </select>
+                            <small v-if="!manualEntry.entries.some(x=>!manualEntry.day||x.day===manualEntry.day)">这一天没有手札，请换个日期或新写一篇。</small>
+                        </label>
+                        <button type="button" class="do" v-if="!manualEntry.noted" @click="saveManual(false)">{{manualEntry.mom?'保存妈咪留言':'补存选中留言'}}</button>
+                        <template v-if="!manualEntry.mom">
+                            <p v-if="manualEntry.measured">本次测量已保存。</p>
+                            <details v-else :open="!!(manualEntry.weight||manualEntry.length)">
+                                <summary>补存测量数据</summary>
+                                <small>请对照原文填写，没量的留空。若要补写已有篇目，请先保存留言。</small>
+                                <label>体重（克）<input inputmode="decimal" type="text" v-model="manualEntry.weight"></label>
+                                <label>尾长（厘米）<input inputmode="decimal" type="text" v-model="manualEntry.length"></label>
+                                <button type="button" class="do" @click="saveManual(true)" :disabled="manualEntry.action==='append'&&!manualEntry.noted">确认保存测量</button>
+                            </details>
+                        </template>
+                    </fieldset>
+                    <p role="status" aria-live="polite">{{manualEntry.busy?'正在核对…':manualEntry.feedback}}</p>
+                </template>
+            </dialog>
+
             <div v-show="currentView === 'chat'" class="chat-view-root cottage-room flex flex-col h-full relative"
                 data-cottage-active="true" :class="{ 'an-quick-open': showChatModelSelector, 'an-branch-active': currentStoryBranch && activeStoryBranchId !== 'main' }">
                 <div data-cottage-host></div>
@@ -941,24 +1006,6 @@
                                                 class="ui-template-message-block ui-template-message-block-top">
                                                 <ui-template-pending></ui-template-pending>
                                             </div>
-                                            <div v-if="activeStoryBranchId==='main' && msg.role==='user' && momPicker && momPicker.id===msg.id && momPicker.owner===currentCharacter?.uuid" class="cal-receipts">
-                                                <article class="cal-receipt">
-                                                    <template v-if="!momPicker.saved">
-                                                        <label>妈咪的原话
-                                                            <textarea readonly rows="4" class="w-full" style="font-size:16px;user-select:text;-webkit-user-select:text" :value="momPicker.text" @select="selectMomNote($event.target)" @touchend="selectMomNote($event.target)" @blur="selectMomNote($event.target)"></textarea>
-                                                        </label>
-                                                        <label>待补存的批注
-                                                            <textarea rows="3" class="w-full" style="font-size:16px" v-model="momPicker.quote" :readonly="momPicker.saving"></textarea>
-                                                        </label>
-                                                        <label>追加到哪一篇
-                                                            <select class="w-full" v-model="momPicker.entry" :disabled="momPicker.saving"><option value="">请选择手札</option><option v-for="e in momPicker.entries" :value="e.id" :key="e.id">{{e.label}}</option></select>
-                                                        </label>
-                                                        <button type="button" @click="saveMomNote(msg,index)" :disabled="momPicker.saving">保存妈咪批注</button>
-                                                    </template>
-                                                    <small role="status" aria-live="polite">{{momPicker.feedback}}</small>
-                                                    <button type="button" @click="momPicker=null" :disabled="momPicker.saving">收起</button>
-                                                </article>
-                                            </div>
                                             <div v-if="activeStoryBranchId==='main' && msg.role==='user' && msg.journalDrafts?.length" class="cal-receipts">
                                                 <article v-for="draft in msg.journalDrafts" :key="draft.id" class="cal-receipt">
                                                     <strong>{{draft.status || (draft.readOnly ? '成长手札 · 留言原稿（未写入）' : '成长手札 · 留言待补存')}}</strong>
@@ -1079,7 +1126,7 @@
                                                     <button type="button" class="text-xs" @click="openJournalCard(msg,index)">{{draft?.status?'核对手札与测量':'从卡片选段补存手札'}}</button>
                                                 </template>
                                             </div>
-                                        <button v-if="isMessageThinkingOrRunning(msg) && !isGenerating" type="button" class="message-style-filter-button" @click="openJournalCard(msg,index,true)">补存手札</button>
+                                        <button v-if="isMessageThinkingOrRunning(msg) && !isGenerating" type="button" class="message-action-button" aria-label="补存手札" @click="openManual(msg,index)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 12Q14 0 22 12Q14 24 6 12L2 8v8Z"/></svg></button>
                                     </div>
                                     <!-- Message Actions -->
                                     <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
@@ -1095,14 +1142,18 @@
                                                 </path>
                                             </svg>
                                         </button>
-                                        <button v-if="msg.role==='user' && msg.id && !msg.proactive && activeStoryBranchId==='main'"
-                                            type="button" class="message-style-filter-button" @click="openMomNote(msg,index)">补存批注</button>
-                                        <button v-if="msg.role==='assistant' && activeStoryBranchId==='main'"
-                                            type="button" class="message-style-filter-button" @click="openJournalCard(msg,index,true)">补存手札</button>
-                                        <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)"
-                                            @click="openMessageCitations(msg)"
-                                            class="message-style-filter-button" title="查看这条回复的记忆依据">
-                                            记忆依据
+                                        <button type="button" v-if="activeStoryBranchId==='main' && manualAuthor(msg) && !msg.proactive"
+                                            class="message-action-button journal-fish" @click="openManual(msg,index)"
+                                            :title="manualAuthor(msg)==='user'?'补存留言':'补存手札'" :aria-label="manualAuthor(msg)==='user'?'补存留言':'补存手札'">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M6.5 12C9 7.5 13.5 5 17 7s5 5 5 5-1.5 3-5 5-8-.5-10.5-5ZM6.5 12 2 7.5v9L6.5 12ZM12 7l-1-2.5 4 1.7M16 11.5h.1"/>
+                                            </svg>
+                                        </button>
+                                        <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)" type="button"
+                                            @click="openMessageCitations(msg)" class="message-action-button memory-brain" title="查看这条回复的记忆依据" aria-label="记忆依据">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M12 5a3 3 0 0 0-6 0v.6a4 4 0 0 0-2 6.7 4 4 0 0 0 2 6.5 3 3 0 0 0 6 .2V5Zm0 0a3 3 0 0 1 6 0v.6a4 4 0 0 1 2 6.7 4 4 0 0 1-2 6.5 3 3 0 0 1-6 .2M8 9a4 4 0 0 0 4-4 4 4 0 0 0 4 4M4 12.3 6 12m14 .3L18 12M6 19a3 3 0 0 1 2-3m10 3a3 3 0 0 0-2-3"/>
+                                            </svg>
                                         </button>
                                         <button v-if="msg.role==='assistant' || msg.role==='user'" type="button" class="message-action-button shell-bookmark"
                                             :aria-pressed="!!shellStatus(msg,index)" :aria-label="shellStatus(msg,index)?'取消收藏':'拾起这条消息'" :title="shellStatus(msg,index)?'取消收藏':'拾起这条消息'"
