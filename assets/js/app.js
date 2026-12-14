@@ -1642,7 +1642,10 @@ const app = createApp({
                             if (!getMainDb()) await initDB();
                             await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false });
                             if(globalThis.ChantLab?.enabled&&storyScopeId===ChantLab.owner())
-                                await ChantArchive.afterCommit(historyToSave).catch(()=>{});
+                                try{
+                                    if(await ChantArchive.afterCommit(historyToSave))
+                                        showToast('如果改了微信原话，请点消息下的对话图标核对补存。','info');
+                                }catch{showToast('主线已保存，微信档案更新未完成。请从原消息补存。','warning')}
                             try{globalThis.ChantConnection?.afterSave?.(storyScopeId)}catch{}
                             return true;
                         } catch (error) {
@@ -4020,6 +4023,7 @@ const app = createApp({
                     id: generateUUID(),
                     role: 'user',
                     content: cardInteraction,
+                    shellSentAt:realTimeClock.capture(settings.realTimePreference,startTime).display,
                     isSelf: true,
                     isTriggered: true,
                     shouldAnimate: true,
@@ -4033,7 +4037,7 @@ const app = createApp({
                     role: 'user',
                     name: user.name,
                     content: finalContent,
-                    shellSentAt:realTimeClock.capture(settings.realTimePreference).display,
+                    shellSentAt:realTimeClock.capture(settings.realTimePreference,startTime).display,
                     shouldAnimate: true,
                     skipReveal: true,
                     isSelf: true,
@@ -4163,6 +4167,8 @@ const app = createApp({
                 if (msg.originalCot) {
                     finalContent = msg.originalCot + '\n\n' + finalContent;
                 }
+                if(globalThis.ChantLab?.enabled && ChantLab.owner()===currentCharacter.value?.uuid && activeStoryBranchId.value==='main')
+                    ChantArchive.beforeEdit(chatHistory.value,index);
                 msg.content = finalContent;
                 delete msg.styleFilterHits;
                 openStyleFilterMessageKey.value = '';
@@ -4417,7 +4423,7 @@ const app = createApp({
             return filterClassicMemoriesAsync(memory => {
                 const memoryIds = memory.sourceAssistantIds || [];
                 const matchesSource = memoryIds.some(id => assistantIds.has(id));
-                return !matchesSource && Number(memory.turn) !== turn;
+                return memory.chantSource || (!matchesSource && Number(memory.turn) !== turn);
             });
         };
 
@@ -5338,6 +5344,7 @@ const app = createApp({
                         try{
                             const r=await ChantConnection.request('/chant-api/sharing',{signal:AbortSignal.timeout(1200)});
                             const consent=r.ok?await r.json():null;
+                            if(consent?.incoming&&!consent.paused&&!ChantGroups.names.family)await ChantConnection.session(AbortSignal.timeout(1200));
                             archiveOffered=!!(consent?.incoming && !consent.paused && sameScope() && ChantGroups.names.family);
                         }catch{archiveOffered=false}
                     }
@@ -5430,7 +5437,11 @@ const app = createApp({
 
                 // 必须在正则、角色合并和记忆处理之后追加，保留 tool_call_id 及服务端签名。
                 messages.push(...activeToolMessages);
-                if (proactive) messages.push({ role: 'system', content: proactive.instruction });
+                if (mailbox) {
+                    // A trailing system message can leave the model in assistant continuation mode.
+                    messages.unshift({role:'system',content:'本次是独立的留言箱任务。下文历史只作背景，不复述已有回复，不用引用编号。仅回答最后的留言请求。'});
+                    messages.push({role:'user',content:proactive.instruction});
+                } else if (proactive) messages.push({ role: 'system', content: proactive.instruction });
                 // 上下文查看器的数据只给弹窗用，长对话里整理一次要上百毫秒，等请求发出后再做。
                 const contextViewerInput = { messages, budgetedEntries, triggeredEntries, postprocessedChatHistory, worldInfoSettings };
                 const inputPrompt = inputIndex >= 0 ? messages[inputIndex].content : '';
@@ -5693,7 +5704,7 @@ const app = createApp({
                     toolResponse = responseResult;
                     activeToolHandoffPending.value = true;
                 }
-                if (mailbox) mailboxBody = RPHubMailbox.visibleBody(responseResult.content);
+                if (mailbox) mailboxBody = RPHubMailbox.independent(responseResult.content,chatHistory.value);
                 const duration = Date.now() - generationStartTime;
 
                 if (assistantMessage) {
@@ -5716,7 +5727,7 @@ const app = createApp({
                 const cancelled = error.name === 'AbortError';
                 const errorMessage = cancelled ? '生成已中止' : (error.message || '生成失败');
                 if (mailbox) {
-                    RPHubMailbox.trace(cancelled ? 'cancelled' : error.mailboxContent ? 'content_rejected' : 'channel_error', proactive.messageId);
+                    RPHubMailbox.trace(cancelled ? 'cancelled' : error.mailboxReason || 'channel_error', proactive.messageId);
                     if (!cancelled) recordMailboxIssue(generationCharacterId, proactive.messageId, error.mailboxReason || 'channel');
                 } else if (proactive && !cancelled) showToast(`主动消息失败，本次回访不再重试：${errorMessage}`, 'warning');
                 const targetMessage = assistantMessage || continuingAssistantMessage;
@@ -5807,8 +5818,16 @@ const app = createApp({
                             if(!journalForeign(assistantMessage))globalThis.ChantConnection?.completed?.(lifeTicket,latestUserMessage.id,assistantMessage.id,!!(memorySettings.enabled&&memorySettings.classicModel));
                         }catch{}
                     }
+                    if(saved && archiveOffered && sameScope() && !worldDiscussion && !generationFailed && !wasCancelled &&
+                       !requestSignal.aborted && !toolResponse && assistantMessage?.id){
+                        try{await ChantArchive.autoCards(latestUserMessage.id,assistantMessage.id)}
+                        catch{showToast('微信卡片没有存好，请从原消息选段补存。','warning')}
+                    }
                     if(saved && archiveQuotes && sameScope() && !generationFailed && !wasCancelled && !requestSignal.aborted && !toolResponse && assistantMessage?.id){
-                        try{await ChantArchive.save(latestUserMessage.id,assistantMessage.id,archiveQuotes)}
+                        try{
+                            if(!await ChantArchive.allowedNow()||!sameScope())throw Error('permission');
+                            await ChantArchive.save(latestUserMessage.id,assistantMessage.id,archiveQuotes)
+                        }
                         catch{showToast('微信选段没有存好，可以在对应的 Chant 聊天里补存原文。','warning')}
                     }
                 }
@@ -5909,6 +5928,19 @@ const app = createApp({
                 showToast('原信还没能存好，可以先打开副本复制正文。', 'warning');
             }
         };
+        const deleteLetter = message => {
+            const owner=currentCharacter.value?.uuid;
+            confirmAction('删除这封小纸条？其他留言和聊天都不会变。',async()=>{
+                if(currentCharacter.value?.uuid!==owner)return;
+                try{
+                    await navigator.locks.request('rp-hub-local-data-v1',{mode:'shared'},()=>RPHubMailbox.remove(getMainDb(),owner,message));
+                    if(currentCharacter.value?.uuid!==owner)return;
+                    mailboxMessages.value=mailboxMessages.value.filter(m=>m.id!==message.id);
+                    if(showMailbox.value)await refreshMailbox();
+                    showToast('已删除这封小纸条。','success');
+                }catch{showToast('没能确认删除，请重新打开留言箱核对。','warning')}
+            });
+        };
         const discardMailboxDraft = key => {
             const owner = currentCharacter.value?.uuid;
             confirmAction('丢弃这份小纸条的临时副本？', () => {
@@ -5963,7 +5995,8 @@ const app = createApp({
                         RPHubMailbox.removeDraft(draft.key);
                 }
                 if (mailboxDrafts.value.length) refreshMailboxDrafts();
-                if (mailboxIssue.value && messages.some(m => m.id === mailboxIssue.value.id)) dismissMailboxIssue();
+                if (mailboxIssue.value && messages.some(m => m.id === mailboxIssue.value.id ||
+                    (mailboxIssue.value.reason!=='storage' && m.createdAt>mailboxIssue.value.at))) dismissMailboxIssue();
                 mailboxLoadError.value = '';
                 return true;
             } catch (_) {
@@ -7485,23 +7518,34 @@ const app = createApp({
             }
         }
         const journalForeign = m => m?.worldDiscussion || CoupleCalendarChat.offWorld(parseCot(String(m?.content || '')).main,storyBranches.value);
-        if(globalThis.ChantLab?.enabled)ChantArchive.bind(async (ids,committed)=>{
+        if(globalThis.ChantLab?.enabled)ChantArchive.bind(async (ids,committed,focus)=>{
             const ready=()=>startupChatReady.value && currentCharacter.value?.uuid===ChantLab.owner() &&
                 activeStoryBranchId.value===STORY_BRANCH_MAIN_ID && !storyBranchSwitching.value &&
                 !localStorage.getItem('rp_hub_full_backup_pending_v1');
             if(!committed&&!ready())return [];
             const saved=committed||await getScopedStoredValue('chat',ChantLab.owner());
             if((!committed&&!ready())||!Array.isArray(saved))return [];
+            if(focus!=null){
+                const i=saved.findIndex(m=>m.id===focus);
+                if(i<0)return [];
+                const start=saved[i].role==='assistant'?i-1:i;
+                return start<0?[]:archiveSourceRows(saved.slice(start,start+2));
+            }
             return archiveSourceRows(saved,ids);
         },getMainDb,archiveSourceRows);
 
         function archiveSourceRows(saved,ids){
             return saved.map((m,i)=>{
-                if(ids && !ids.has(m?.role==='user'?m.id:saved[i-1]?.id))return null;
-                if(!m?.id||!['user','assistant'].includes(m.role)||m.proactive||m.responseError||journalForeign(m))return null;
+                const sourceId=m?.role==='user'?m.id:saved[i-1]?.id;
+                if(ids&&!ids.has(sourceId)&&!ids.has(String(sourceId)))return null;
+                if(!m?.id||!['user','assistant'].includes(m.role)||m.proactive||m.responseError||m.worldRecallSources?.length||
+                    m.deleted||m.hidden||m.noSync||m.secret||m.sensitive||m.private||m.isPrivate||m.confidential||journalForeign(m)||
+                    [m.world,m.storyBranchId,m.branchId].some(w=>w&&w!=='main')||
+                    [m.owner,m.storyScopeId,m.characterId].some(owner=>owner&&owner!==ChantLab.owner()))return null;
                 const images=ChantArchive.attachmentImages(m.imageAttachments);
-                const visible=ChantArchive.visibleSource(stripUiTemplateUpdateBlock(parseCot(String(m.content||'')).main),images);
-                return visible?.trim()||images.length?{id:m.id,role:m.role,content:visible,images,realAt:m.realTimeDisplay?.instant??null}:null;
+                const raw=stripUiTemplateUpdateBlock(parseCot(String(m.content||'')).main);
+                const visible=ChantArchive.visibleSource(raw,images);
+                return visible?.trim()||images.length?{id:m.id,role:m.role,content:visible,html:/<[a-z][^>]*>/i.test(raw)?raw:null,images,realAt:realTimeClock.sent(m)?.instant??null}:null;
             });
         }
 
@@ -10570,7 +10614,7 @@ const app = createApp({
                 }
             };
             try{
-                const mod=await import('./dialogue-repair.js?v=review-1');
+                const mod=await import('./dialogue-repair.js?v=review-2');
                 guard();
                 ui.busy=false;ui.progress='';
                 reviewSession=mod.create(ctx,ui);
@@ -10580,6 +10624,7 @@ const app = createApp({
             }
         }
         async function repairAction(task){
+            if(task==='remember'){await nextTick();return reviewSession?.remember()}
             if(task==='stop'){reviewSession?.stop();return}
             document.getElementById('memory-repair')?.scrollTo(0,0);
             await reviewSession?.action(task);
@@ -10931,7 +10976,7 @@ const app = createApp({
             if(!owner || owner!==(position.result?.source.owner || position.ref?.owner || position.owner))return;
             try{
                 let index,anchor;
-                const archive=await import('./archive-search.js?v=1.1');
+                const archive=await import('./archive-search.js?v=1214');
                 if(position.ref){
                     const live=await (await loadWorldRecall()).resolve(position.ref,owner);
                     const slot=position.ref.range?.anchor ?? live.positions.length-1;
@@ -11016,6 +11061,9 @@ const app = createApp({
                 const state={...history.state};delete state.journalReading;history.replaceState(state,'');
             }
         });
+        watch(startupChatReady,ready=>{
+            if(ready)nextTick(()=>document.dispatchEvent(new Event('shore-home-ready')));
+        },{immediate:true});
         watch(startupChatReady,ready=>{
             const mark=history.state?.journalReading;
             const returning=window.RPHubResidenceReturn?.current?.view;
@@ -11174,7 +11222,8 @@ const app = createApp({
             residenceIcon: window.RPHubResidence.icon,
             proactiveSettings, proactiveOfferVisible, confirmProactiveMessage,
             showMailbox, mailboxMessages, mailboxLoading, mailboxLoadError, mailboxIssue, mailboxIssueMessages: RPHubMailbox.issueMessages, dismissMailboxIssue,
-            mailboxDrafts, restoreMailboxDraft, discardMailboxDraft, openMailbox, activeStoryBranchId,
+            canPickWechat:m=>currentCharacter.value?.uuid===globalThis.ChantLab?.owner()&&globalThis.ChantPicker?.can(m),
+            pickWechat:m=>ChantPicker.open(m.id),deleteLetter, mailboxDrafts, restoreMailboxDraft, discardMailboxDraft, openMailbox, activeStoryBranchId,
             mailboxDevelopmentEnabled, requestMailboxDevelopmentTest, saveChatPreferencesNow,
             formatMailboxTime: RPHubMailbox.beijingTime,
             exportMailbox: () => downloadJsonFile({ version: 2, characterId: currentCharacter.value?.uuid,
@@ -11187,7 +11236,7 @@ const app = createApp({
             showContextViewerModal, lastContextMessages, lastTriggeredWorldInfos, lastRealTimeRequest,
             outdoorState, outdoorService, weatherSaving, chooseWeatherCity,
             realTimeDraft, realTimeSaving, realTimeSettingsStatus, realTimeNeedsFallback, saveRealTimePreference,
-            externalRealTime, setExternalRealTime, formatRealTimeHeading, formatRealTimeHeadingZone,
+            externalRealTime, setExternalRealTime, messageClock:realTimeClock.sent, formatRealTimeHeading, formatRealTimeHeadingZone,
             lastContextTotalLength, // Context Viewer
             showStoryBranchModal, showStoryBranchNameEditor, storyBranchNameDraft,
             storyBranches, storyRouteMap, currentStoryBranch, selectedStoryRouteNode,

@@ -113,6 +113,7 @@
                 const safeMessage='当前通道拒绝了过长的输入。';
                 options.onErrorResponse?.(capacityRejected ? safeMessage : text);
                 const error = new Error(capacityRejected ? safeMessage : message);
+                error.httpStatus=response.status;
                 if (capacityRejected) error.contextLimitExceeded = true;
                 throw error;
             }
@@ -156,7 +157,7 @@
         let failure = null;
         let replyPosition = null;
         let replyClosed = false;
-        const invalidReply = () => new Error('输出正文工具的参数格式错误，应为仅含 content 字符串的 JSON 对象');
+        const invalidReply = () => options.mailbox ? RPHubMailbox.contentError('parse') : new Error('输出正文工具的参数格式错误，应为仅含 content 字符串的 JSON 对象');
         // 只解码已经收齐的字符串字符，JSON 外壳和未收齐的转义不会进入正文。
         const readReplyDelta = () => {
             const replyCall = getReplyCall();
@@ -199,7 +200,7 @@
         };
         const finish = () => {
             if (options.mailbox && (refusal.trim() || incompleteNote)) {
-                throw new Error('Incomplete mailbox response');
+                throw RPHubMailbox.contentError('unfinished');
             }
             const nativeCalls = toolSnapshot();
             const replyCalls = nativeCalls.filter(call => call.function.name === replyTool.function.name);
@@ -251,6 +252,7 @@
             return result;
         };
         const accept = data => {
+            if(options.mailbox && data?.choices?.length>1)throw RPHubMailbox.contentError("parse");
             if (streamResponse) {
                 const { choices = [], ...metadata } = data;
                 streamResponse = mergeResponseDelta(streamResponse, metadata);
@@ -410,8 +412,8 @@
                     } else feed(rawText);
                     // 兼容缺失最后换行的完整 JSON；损坏 JSON 必须报错，不能伪装成功。
                     if (!done) { readLine(buffer.replace(/\r$/, '')); dispatch(); }
-                    if (options.mailbox && !done && !result.finishReason) throw new Error('Incomplete mailbox stream');
-                    if (!receivedPayload) throw new Error('API 未返回有效的模型响应');
+                    if (options.mailbox && !done && !result.finishReason) throw RPHubMailbox.contentError('unfinished');
+                    if (!receivedPayload) throw options.mailbox ? RPHubMailbox.contentError('empty') : new Error('API 未返回有效的模型响应');
                     return finish();
                 } finally {
                     clearInterval(interval);
@@ -424,6 +426,7 @@
                 }
             });
         } catch (error) {
+            if(options.mailbox && error instanceof SyntaxError)error=RPHubMailbox.contentError('parse');
             failure = error;
             throw error;
         } finally {

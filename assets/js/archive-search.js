@@ -176,8 +176,8 @@ function pieces(text, needle, first, snippet) {
 }
 
 function stamp(row, chat) {
-    return chat && row.role === 'assistant'
-        ? RPHubRealTime.formatHeading(row.realTimeDisplay).replace(/^【|】$/g,'') : '';
+    return chat
+        ? RPHubRealTime.formatHeading(RPHubRealTime.sent(row)).replace(/^【|】$/g,'') : '';
 }
 
 function rowLabel(row, chat) {

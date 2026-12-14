@@ -13,6 +13,8 @@
         } catch { /* Diagnostics must never interrupt delivery. */ }
     };
     const issueMessages = Object.freeze({
+        echo: '这次收到的是原来的对话，没把它当作新信。可以稍后再来看看。',
+        parse: '回信格式不完整，没能读出正文。请稍后查看通道状态。',
         empty: '这次只收到了空白，没有可读的信。',
         tool: '这次收到的是操作请求，没有收到一封信。',
         unfinished: '这封信没传完整，已停止收取。',
@@ -40,6 +42,40 @@
         parts.push(text.slice(start));
         return cleanContent(parts.join(''));
     };
+    // Compare only whole replies, never trim or rewrite the saved text.
+    const comparable = s => s.replace(/\[M\d+(?:\s*[,，、]\s*M?\d+)*\]/gi,'').replace(/\s+/gu,'');
+    function independent(raw,history){
+        const body=visibleBody(raw), signature=comparable(body);
+        if(signature){
+            let checked=0;
+            for(let i=history.length-1;i>=0&&checked<3;i--){
+                const m=history[i];
+                if(m?.role!=='assistant'||!m.content||m.responseError)continue;
+                ++checked;
+                if(signature===comparable(window.RPHubUtils.parseCot(String(m.content)).main))throw contentError('echo');
+            }
+        }
+        return body;
+    }
+    // Compare and remove inside a single transaction. Never overwrite a concurrent delivery.
+    async function remove(db,owner,message){
+        const {id,createdAt,content}=message;
+        if(!owner||!id||localStorage.getItem('rp_hub_full_backup_pending_v1'))throw Error('busy');
+        await new Promise((ok,no)=>{
+            const tx=db.transaction('store','readwrite'),st=tx.objectStore('store'),r=st.get(key(owner));
+            r.onsuccess=()=>{
+                const list=r.result;
+                if(!Array.isArray(list)||list.filter(x=>x.id===id).length!==1)return tx.abort();
+                const item=list.find(x=>x.id===id);
+                if(item.createdAt!==createdAt||item.content!==content||(item.characterId&&item.characterId!==owner))return tx.abort();
+                st.put(list.filter(x=>x.id!==id),key(owner));
+            };
+            tx.oncomplete=ok;
+            tx.onabort=()=>no(tx.error||Error('changed'));
+        });
+        for(const d of draftsFor(owner))if(d.record.id===id)removeDraft(d.key);
+        clearIssue(owner,id);
+    }
     const issueKey = owner => `shore_mailbox_last_issue_v1_${owner}`;
     const rememberIssue = (owner, id, reason) => {
         const issue = { id, at: Date.now(), reason };
@@ -145,5 +181,5 @@
 这条留言不属于主线剧情：不改变主线时钟，不擅自完成新的剧情或重要事件，不替妻子决定起床、工作、出门、回家等行为，不编造已发生的新事实。主线停在入睡的夜晚时，即使现实已经次日，也绝不描写醒来或起床；主线仅准备回画室时，不可写成已经到达或完成旅程。
 ${includeBeijingTime ? `现实发送时间（北京时间）：${beijingTime(now)}。` : ''}距最后互动约${Math.max(0, Math.floor((now - lastInteraction) / 60000))}分钟。现实时间仅供体贴地通讯，不代表剧情时间。${includeBeijingTime ? '已有时间注入脚本提供的剧情信息仍有效。' : ''}
 未来的愿望或打算必须明确是“想”“等”“打算”等未发生的计划，不能当成已经发生的事实。不要再次回答上一条用户输入，不邀请系统接续剧情。只留这一条日常通讯。`;
-    window.RPHubMailbox = Object.freeze({ read, append, cleanContent, prompt, beijingTime, trace, visibleBody, contentError, issueMessages, rememberIssue, readIssue, clearIssue, keepDraft, draftKey, draftsFor, removeDraft });
+    window.RPHubMailbox = Object.freeze({ read, append, independent, remove, cleanContent, prompt, beijingTime, trace, visibleBody, contentError, issueMessages, rememberIssue, readIssue, clearIssue, keepDraft, draftKey, draftsFor, removeDraft });
 })();
