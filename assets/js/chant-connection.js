@@ -44,8 +44,8 @@ window.ChantConnection=(()=>{
     if(response.status===401)state.invalid=true;
     return response;
   }
-  async function api(path,body){
-    const r=await request(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+  async function api(path,body,signal){
+    const r=await request(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:signal?{signal}:{});
     if(!r.ok)throw Error(r.status===401?'请先在这台手机上完成家庭配对。':r.status===409?'这次操作已经处理过了。请查看原来的结果。':
       r.status===429?'今天的可用额度已用完。':'这次没有完成，请检查配对和网络。');
     return r.json();
@@ -64,8 +64,8 @@ window.ChantConnection=(()=>{
     return v;
   }
   const owner=()=>state?.owner||localStorage.getItem(name+':owner');
-  async function session(){
-    const current=await api('/chant-family/session');
+  async function session(signal){
+    const current=await api('/chant-family/session',undefined,signal);
     if(state.family!==current.family||state.remoteOwner!==current.owner)throw Error('这台设备的家庭资料不匹配。');
     calendarAccess=!!current.grants?.some(g=>g.kind==='calendar' && g.actor==='qi' && g.fields?.includes('date'));
     ChantGroups.configure(current.directory);
@@ -75,11 +75,12 @@ window.ChantConnection=(()=>{
     const {removed}=await api('/chant-api/removed');
     await window.ChantHistory.reconcile(removed);
   }
-  async function ensure(){
+  async function ensure(noPrompt=false){
     await load();
     if(state.token&&!state.invalid){
       try{const s=await session();await reconcile();return s}catch(e){if(!state.invalid)throw e}
     }
+    if(noPrompt)return null;
     const code=prompt('请确认当前是祁煜的主线，再输入家庭配对码。换手机时请用换机码。')?.trim();
     if(!code)return;
     await pair(code);

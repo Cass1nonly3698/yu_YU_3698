@@ -68,7 +68,7 @@ function project(ctx,history,memories,plan){
 
 // Before-image and interrupted previews stay on this device, outside normal memories,
 // prompts and backup capture. Only a matching household and source revision can resume.
-async function journal(owner,change){
+async function journal(owner,change,expected){
     const db=await new Promise((ok,no)=>{
         const r=indexedDB.open('RPHubLocalMemoryReview',1);
         r.onupgradeneeded=()=>r.result.createObjectStore('jobs');
@@ -77,8 +77,15 @@ async function journal(owner,change){
     try{
         return await new Promise((ok,no)=>{
             const t=db.transaction('jobs',change?'readwrite':'readonly'),s=t.objectStore('jobs');
-            const req=change?change.remove?s.delete(owner):s.put(copy(change),owner):s.get(owner);
-            t.oncomplete=()=>ok(req.result);t.onabort=()=>no(t.error);
+            const req=s.get(owner);
+            let failure;
+            if(change)req.onsuccess=()=>{
+                try{
+                    if(expected!==undefined)check(same(req.result??null,expected),'另一页面已经更新进度，请重新打开。');
+                    if(change.remove)s.delete(owner);else s.put(copy(change),owner);
+                }catch(e){failure=e;t.abort()}
+            };
+            t.oncomplete=()=>ok(req.result);t.onabort=()=>no(failure||t.error);
         });
     }finally{db.close()}
 }
@@ -144,6 +151,12 @@ const summaryPrompt='请为主线生活记忆写一条完整、准确的中文�
 function requestFor(row,input,names){
     const parts=[{role:'system',content:summaryPrompt+'说话人分别为'+names[0]+'和'+names[1]+'。'+
         (row.mixed?'本轮为节选。仅记主线发生的讲述与回应，不复述被讲述世界的具体内容。':'')}];
+    if(!input.user||!input.reply){
+        parts.push({role:'user',content:'只整理材料里实际保留的一方发言，不推断另一方的话。\n'+JSON.stringify({
+            speaker:input.user?names[0]:names[1],text:input.user||input.reply
+        })});
+        return parts;
+    }
     if(input.user)parts.push({role:'user',content:input.user});
     if(input.reply)parts.push({role:'assistant',content:input.reply});
     parts.push({role:'user',content:'只总结以上这一轮双方实际交流的内容。缺少的部分留空。'});
@@ -193,13 +206,46 @@ function makeChanges(ctx,data,job,packed){
         })}));
 }
 function summarizeUI(ui,data,job){
-    ui.rows=data.items.map((r,i)=>({...r,...job.inputs?.[i],approved:!!job.inputs,draft:job.leaves[r.n]||''}));
+    ui.rows=data.items.map((r,i)=>({...r,...job.inputs?.[i],...job.edits?.[i],approved:!!job.inputs||!!job.edits?.[i]?.approved,draft:job.leaves[r.n]||''}));
     ui.groups=data.groups.map(g=>({label:range(g.turnEnd||g.turn),old:g.summary,draft:job.parents[g.turnEnd||g.turn]||''}));
     ui.stage=!job.inputs?'review':ui.rows.every(r=>r.draft)&&ui.groups.every(g=>g.draft)?'preview':'resume';
     ui.pending=job.pending||'';
 }
 export function create(ctx,ui){
-    let controller,closed=false,job,data;
+    let controller,closed=false,job,data,savedJob=null,queue=Promise.resolve(),phase='',dirty=false;
+    const reason=e=>{
+        if(e instanceof Halt)return e.message;
+        if(e?.name==='QuotaExceededError')return '手机空间不足。请腾出空间后再保存进度。';
+        if(e?.message==='index')return '新索引和原文没能一一对应，请先核对向量设置。';
+        if(e?.name==='SyntaxError')return '没能读懂返回格式，请先检查通道用量再继续。';
+        if(e?.message==='busy')return '主线正在使用或设置已变化，请等它空闲后重新打开。';
+        if(e?.message==='settings')return '请到记忆设置核对增强记忆、总结和向量模型，再继续。';
+        if(e?.httpStatus===401||e?.httpStatus===403)return '通道未允许请求，请核对密钥和分组。';
+        if(e?.httpStatus===429)return '通道暂时限流，请稍后再继续。';
+        if(e?.httpStatus===402)return '通道额度不足，请核对可用额度。';
+        if(e?.httpStatus)return '通道没有接受请求，请核对模型设置或稍后继续。';
+        if(e?.name==='TimeoutError'||e?.name==='AbortError')return '等待回复中断，请先核对通道用量。';
+        if(phase.includes('保存')||phase.includes('读取'))return '本机读写未完成，请核对可用空间。';
+        if(phase.includes('解析'))return '返回的数据不完整，请核对通道格式。';
+        return '未能取得完整回复，请检查网络及通道用量。';
+    };
+    async function checkpoint(){
+        const next=copy(job);
+        dirty=true;
+        await journal(ctx.owner,next,savedJob);
+        savedJob=next;dirty=false;
+    }
+    function remember(){
+        if(ui.busy||closed||ui.stage!=='review'||!job||job.inputs)return queue;
+        const edits=ui.rows.map(r=>r.mixed?{user:r.user,reply:r.reply,approved:!!r.approved}:null);
+        ui.note='正在保存核对进度…';
+        queue=queue.then(async()=>{
+            job.edits=edits;
+            await checkpoint();
+            ui.unsaved=false;ui.note='核对进度已保存在本机';
+        }).catch(e=>{ui.note='';ui.unsaved=true;ui.error='核对进度没存好。'+reason(e)+' 请先保存进度，再离开。'});
+        return queue;
+    }
     const guard=()=>{check(!closed&&!controller?.signal.aborted,'已停止。完成的草稿留在本机。');ctx.guard()};
     const active=async()=>{
         guard();
@@ -208,9 +254,9 @@ export function create(ctx,ui){
         check(await fingerprint(d)===job.source,'原话或摘要已经变化，暂停处理。');
         guard();return d;
     };
-    const store=async()=>{guard();await journal(ctx.owner,job);guard()};
+    const store=async()=>{guard();const prev=phase;phase='保存本机进度';await checkpoint();phase=prev;guard()};
     async function open(){
-        job=await journal(ctx.owner);guard();
+        phase='读取本机进度';job=await journal(ctx.owner);guard();savedJob=job?copy(job):null;
         if(!job)return;
         check(same(await selection(job.code),job.plan));
         ui.total=job.plan.length;ui.count=new Set(job.plan.map(p=>keyOf(p.n))).size;
@@ -254,22 +300,24 @@ export function create(ctx,ui){
         ui.total=data.items.length;ui.count=data.groups.length;
         job={plan,code:plan.map(p=>p.n+(p.mixed?'混':'')).join(' '),source,config:ctx.config,leaves:{},parents:{}};
         summarizeUI(ui,data,job);
-        ui.text='';
+        await store();ui.text='';
     }
     async function dispatch(label,op,apply){
         guard();
+        phase=label;
         job.pending=label;await store();
         ui.pending=label;ui.progress=label;
         guard();const r=await op(controller.signal);
-        guard();apply(r);
+        guard();phase=label+'，解析结果';apply(r);
         job.pending='';await store();ui.pending='';
     }
     async function drafts(){
-        ctx.canPay();
-        data=await active();
+        phase='核对设置';ctx.canPay();
+        phase='读取来源';data=await active();
         if(!job.inputs){
             check(ui.ready,'请先核对主线范围。');
             const inputs=toInputs(data.items,ui);
+            delete job.edits;
             job.inputs=inputs.map((input,i)=>data.items[i].mixed?input:null);
             await store();
         }
@@ -294,7 +342,7 @@ export function create(ctx,ui){
     async function commit(undo){
         check(job.after&&job.before);
         const old=undo?job.after:job.before,next=undo?job.before:job.after;
-        ui.progress=undo?'正在恢复原摘要':'正在保存并核对';
+        phase='保存并读回记忆';ui.progress=undo?'正在恢复原摘要':'正在保存并核对';
         await navigator.locks.request('rp-hub-local-data-v1',{mode:'shared',ifAvailable:true},async lock=>{
             check(lock,'本机正在保存其他资料，请稍后继续。');
             guard();
@@ -320,15 +368,15 @@ export function create(ctx,ui){
         }else{
             job.applied=true;
             delete job.inputs;delete job.packed;
-            await journal(ctx.owner,job);
+            await checkpoint();
             ui.stage='done';
         }
         ui.rows=[];ui.groups=[];
     }
     async function apply(){
         check(ui.confirmed&&ui.stage==='preview','请先核对并确认新摘要。');
-        ctx.canPay();
-        data=await active();
+        phase='核对设置';ctx.canPay();
+        phase='读取来源';data=await active();
         check(data.items.every(r=>job.leaves[r.n])&&data.groups.every(g=>job.parents[g.turnEnd||g.turn]));
         if(!job.packed){
             const texts=data.items.map(r=>job.leaves[r.n]);
@@ -350,6 +398,7 @@ export function create(ctx,ui){
         if(ui.busy||closed)return;
         ui.busy=true;ui.error='';controller=new AbortController();
         try{
+            phase='读取本机进度';await queue;
             await navigator.locks.request('rp-hub-local-summary-review',{ifAvailable:true},async lock=>{
                 check(lock,'另一页面正在整理，请回到原来的页面。');
                 guard();
@@ -357,8 +406,9 @@ export function create(ctx,ui){
                 if(name==='inspect')return inspect();
                 check(job);
                 const saved=await journal(ctx.owner);
-                if(job.inputs||job.after)check(saved&&saved.source===job.source&&same(saved,job),'别的页面已更新进度，请重新打开。');
-                else check(!saved,'本机已有整理进度，请重新打开。');
+                check(same(saved??null,savedJob),'别的页面已更新进度，请重新打开。');
+                if(dirty)await store();
+                if(name==='save'){ui.unsaved=false;ui.note='进度已保存在本机';return}
                 if(name==='drafts'&&['review','resume'].includes(ui.stage))return drafts();
                 if(name==='apply')return apply();
                 if(name==='undo'&&ui.undo&&ui.stage==='done')return commit(true);
@@ -368,8 +418,9 @@ export function create(ctx,ui){
             if(job?.inputs&&data&&ui.stage!=='done')summarizeUI(ui,data,job);
             if(job?.after&&ui.stage==='done')ui.undo=false;
             ui.error=controller.signal.aborted?'已停下，已完成的草稿留在本机。':
-                e instanceof Halt?e.message:'操作未完成。请核对网络、模型设置和手机空间，再重新打开查看进度。';
+                phase+'未完成。'+reason(e)+(dirty?' 本页还留着未保存的进度，请先点「保存进度」。':'');
+            ui.unsaved=dirty;
         }finally{ui.progress='';ui.busy=false;controller=null}
     }
-    return {action,stop:()=>controller?.abort(),close:()=>{closed=true;controller?.abort()}};
+    return {action,remember,stop:()=>controller?.abort(),close:()=>{closed=true;controller?.abort()}};
 }

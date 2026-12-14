@@ -98,11 +98,8 @@ async function mediaClick(b){
   if(asset?.favorite){await ChantMedia.change(asset.id,{used:true});el('tray').hidden=true;await send({kind:'sticker',text:'表情',card:{id:asset.id,label:asset.label}})}
   return true;
  }
- if(b.dataset.claim){
-  b.disabled=true;
-  try{const result=await request('claim',{id:b.dataset.claim});await refreshThread(page.scrollTop);say(result.already?'这个红包已经领过啦':'红包已领取')}finally{b.disabled=false}
-  return true;
- }
+ if(b.dataset.claim){showGift(b.dataset.claim);return true}
+ if(b.id==='openGift'){await openGift();return true}
  if(!b.closest('#mediaDialog'))return false;
  const dialog=el('mediaDialog'),kind=dialog.dataset.kind,id=dialog.dataset.id;
  if(b.id==='mediaClose'){dialog.close();return true}
@@ -142,4 +139,39 @@ async function mediaClick(b){
   }
  }catch(error){el('mediaError').textContent=error.message}finally{b.disabled=false}
  return true;
+}
+
+const claiming=new Set(),received=new Set();
+function giftMessage(id){
+ return threadData?.messages.find(m=>m.kind==='gift'&&m.payload.rid===id&&!m.localOnly&&m.author==='character');
+}
+function showGift(id){
+ const m=giftMessage(id);
+ if(!m)return say('这份红包已不在本机，请同步消息后再看。');
+ const dialog=el('mediaDialog'),v=m.payload;
+ dialog.dataset.kind='receive';dialog.dataset.id=id;
+ el('mediaTitle').textContent='虚拟红包';
+ el('mediaError').textContent='';
+ const done=v.claimed||received.has(id),busy=claiming.has(id);
+ el('mediaBody').innerHTML='<section class="gift-paper"><span>'+esc(name)+'的红包</span><strong>'+esc(v.note)+'</strong>'+
+  (done?'<p class="gift-total">'+esc((v.cents/100).toFixed(2))+' 元<small>已领取</small></p>':
+   '<button id="openGift" aria-label="开红包" '+(busy?'disabled class="turning"':'')+'>开</button>')+'</section>';
+ if(!dialog.open)dialog.showModal();
+}
+async function openGift(){
+ const dialog=el('mediaDialog'),id=dialog.dataset.id,m=giftMessage(id);
+ if(!m||m.payload.claimed||claiming.has(id)||received.has(id)||dialog.dataset.kind!=='receive')return;
+ claiming.add(id);
+ const active=()=>dialog.open&&dialog.dataset.kind==='receive'&&dialog.dataset.id===id;
+ try{
+  showGift(id);
+  const [result]=await Promise.all([request('claim',{id}),new Promise(ok=>setTimeout(ok,matchMedia('(prefers-reduced-motion: reduce)').matches?0:380))]);
+  received.add(id);
+  if(active())showGift(id);
+  if(view==='chat'&&target==='qi')await refreshThread(page.scrollTop);
+  if(active())say(result.already?'这个红包已经领过啦':'红包已领取');
+ }catch{
+  const hint=received.has(id)?'红包已领取，请同步消息查看。':'还没确认领取结果，请先同步消息再查看。';
+  if(active()){el('mediaError').textContent=hint;el('openGift')?.remove()}else say(hint);
+ }finally{claiming.delete(id)}
 }

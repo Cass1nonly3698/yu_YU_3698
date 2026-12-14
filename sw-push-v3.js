@@ -21,20 +21,56 @@ self.addEventListener('push', event => {
         try { await HaishenPushStore.saveNotice({ id, title: TITLE, body: BODY, receivedAt: Date.now() }); } catch (_) {}
     })());
 });
+// A click may wake an existing home page before its message listener has loaded.
+// The short-lived handoff carries no content or account data, and never enters backups.
+const homePage=new URL('index.html',self.registration.scope);
+function homeClient(client){
+    if(!client?.url||client.frameType==='nested')return false;
+    const u=new URL(client.url);
+    return u.origin===homePage.origin && [homePage.pathname,new URL('./',homePage).pathname].includes(u.pathname);
+}
+async function routeStore(mode,value){
+    const db=await new Promise((ok,no)=>{
+        const r=indexedDB.open('ShoreChantClick:'+homePage.pathname,1);
+        r.onupgradeneeded=()=>r.result.createObjectStore('clicks');
+        r.onsuccess=()=>ok(r.result);
+        r.onerror=r.onblocked=()=>no(Error('click'));
+    });
+    try{return await new Promise((ok,no)=>{
+        const tx=db.transaction('clicks','readwrite'),st=tx.objectStore('clicks'),req=st.get('latest');
+        let current;
+        req.onsuccess=()=>{
+            current=req.result;
+            if(mode==='set'){st.put(value,'latest');return}
+            if(current&&(current.until<Date.now()||mode==='ack'&&current.chantLetter===value)){
+                st.delete('latest');current=null;
+            }
+        };
+        tx.oncomplete=()=>ok(current);
+        tx.onabort=()=>no(tx.error);
+    })}finally{db.close()}
+}
+self.addEventListener('message',e=>{
+    if(!homeClient(e.source))return;
+    if(e.data?.type==='chant-ready')e.waitUntil(routeStore('read').then(p=>{if(p)e.source.postMessage(p)}).catch(()=>{}));
+    if(e.data?.type==='chant-opened'&&validId(e.data.id))e.waitUntil(routeStore('ack',e.data.id).catch(()=>{}));
+});
 self.addEventListener('notificationclick', event => {
     event.waitUntil((async () => {
         if(validId(event.notification.data?.chant)){
             const url=new URL('index.html',self.registration.scope);
             url.searchParams.set('chant',event.notification.data.chant);
             event.notification.close();
-            const clients=await self.clients.matchAll?.({type:'window'})||[];
-            const screen=clients.find(c=>new URL(c.url).pathname===url.pathname);
+            const packet={chantLetter:event.notification.data.chant,until:Date.now()+120000};
+            await routeStore('set',packet).catch(()=>{});
+            const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+            const screen=clients.filter(homeClient).sort((a,b)=>Number(b.focused)-Number(a.focused))[0];
             if(screen){
-                screen.postMessage({chantLetter:event.notification.data.chant});
-                await screen.focus();
+                screen.postMessage(packet);
+                await screen.focus().catch(()=>{});
             }else{
                 const opened=await self.clients.openWindow(url.href);
-                if(opened?.url&&opened.url!==url.href&&new URL(opened.url).origin===url.origin)await opened.navigate(url.href);
+                if(homeClient(opened))opened.postMessage(packet);
             }
             return;
         }

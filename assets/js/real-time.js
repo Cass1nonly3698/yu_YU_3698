@@ -103,7 +103,12 @@
         return { messages: result, positions: attach ? 2 : 1 };
     }
 
-    const api = Object.freeze({ defaults, legacyKey, normalizePreference, isSupportedZone, capture,
+    function sent(row){
+        if(!['user','assistant'].includes(row?.role))return null;
+        const candidates=row.role==='user'?[row.shellSentAt,row.realTimeDisplay]:[row.realTimeDisplay,row.shellSentAt];
+        return candidates.find(stamp=>formatHeading(stamp))||null;
+    }
+    const api = Object.freeze({ sent, defaults, legacyKey, normalizePreference, isSupportedZone, capture,
         describe, formatHeading, formatOffset, addReference });
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.RPHubRealTime = api;

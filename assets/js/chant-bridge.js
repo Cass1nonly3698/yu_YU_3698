@@ -4,7 +4,34 @@ window.ChantLab=(()=>{
  const owner=()=>connection?.owner();
  const request=connection?.request;
  const enabled=!!connection;
- let modal,frame,originFocus;
+ let modal,frame,originFocus,frameReady=false,pending='',opening=false,done='',retryAt=0;
+ const valid=id=>typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id);
+ const sw=()=>navigator.serviceWorker?.controller;
+ async function relay(message){
+   try{(sw()||(await navigator.serviceWorker?.getRegistration())?.active)?.postMessage(message)}catch{}
+ }
+ const ack=id=>relay({type:'chant-opened',id});
+ function route(id){
+   if(valid(id)){
+     if(done===id&&Date.now()<retryAt){ack(id);return}
+     if(id!==pending)retryAt=0;
+     pending=id;
+   }
+   if(!pending||document.hidden||opening||Date.now()<retryAt)return;
+   const app=document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy;
+   if(!app?.startupChatReady)return;
+   if(modal?.open){
+     if(frameReady)frame.contentWindow.postMessage({chantLetter:pending},location.origin);
+     return;
+   }
+   opening=true;
+   open(pending).finally(()=>{opening=false;if(!modal?.open)retryAt=Date.now()+5000});
+ }
+ function probe(){
+   if(document.hidden)return;
+   route();
+   relay({type:'chant-ready'});
+ }
  const readKey=id=>'chant:a:read:'+id;
  function updateBadge(letters){
   const unread=letters.filter(x=>localStorage.getItem(readKey(x.id))!==String(x.latest??x.at)).length;
@@ -21,7 +48,7 @@ window.ChantLab=(()=>{
  window.visualViewport?.addEventListener('resize',fit);window.visualViewport?.addEventListener('scroll',fit);
  function close(){
   if(!modal?.open)return;
-  modal.close();frame.remove();modal.remove();modal=frame=null;
+  frameReady=false;modal.close();frame.remove();modal.remove();modal=frame=null;
   const here=new URL(location.href);if(here.searchParams.has('chant')){here.searchParams.delete('chant');history.replaceState(history.state,'',here);}
   originFocus?.focus?.({preventScroll:true});checkBadge();
  }
@@ -29,8 +56,8 @@ window.ChantLab=(()=>{
   if(id!=null&&!/^[a-f0-9-]{36}$/i.test(id))return;
   if(connection){
     try{
-      const access=await connection.ensure();
-      if(!access)return;
+      const access=await connection.ensure(id!=null);
+      if(!access){if(id){pending='';ack(id);alert('请从主线打开 Chant，先确认家庭配对。')}return}
       const app=document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy;
       if(id==null&&(app?.currentCharacter?.uuid!==access.owner||app.activeStoryBranchId!=='main')){
         alert('请先回到已配对的主线。');return;
@@ -45,6 +72,15 @@ window.ChantLab=(()=>{
   modal.append(frame);document.body.append(modal);modal.addEventListener('cancel',e=>{e.preventDefault();close()});modal.showModal();fit();
  }
  addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==frame?.contentWindow)return;
+   if(e.data==='chant-frame-ready'){frameReady=true;route();return}
+   if(valid(e.data?.chantOpened)){
+     const id=e.data.chantOpened;
+     ack(id);
+     done=id;retryAt=Date.now()+3000;
+     if(pending===id)pending='';
+     else if(pending){retryAt=0;route()}
+     return;
+   }
    if(e.data==='chant-close')close();else if(e.data==='chant-read')checkBadge();
  });
  if(enabled){document.documentElement.setAttribute('data-chant-ready','');addEventListener('DOMContentLoaded',checkBadge);addEventListener('focus',checkBadge);document.addEventListener('visibilitychange',checkBadge);
@@ -58,7 +94,14 @@ window.ChantLab=(()=>{
   }catch{return '';}
  }
  const url=new URL(location.href);
- if(enabled&&url.searchParams.has('chant'))addEventListener('DOMContentLoaded',()=>open(url.searchParams.get('chant')));
+ if(enabled){
+   if(valid(url.searchParams.get('chant')))pending=url.searchParams.get('chant');
+   addEventListener('DOMContentLoaded',probe);
+   document.addEventListener('shore-home-ready',probe);
+   document.addEventListener('visibilitychange',probe);
+   for(const ev of ['focus','pageshow','online'])addEventListener(ev,probe);
+   navigator.serviceWorker?.addEventListener('controllerchange',probe);
+ }
  async function syncExcerpt(){
    if(enabled&&owner())return connection.sync().catch(()=>{});
  }
@@ -68,7 +111,9 @@ window.ChantLab=(()=>{
    addEventListener('focus',syncExcerpt);
    document.addEventListener('shore-classic-ready',()=>setTimeout(syncExcerpt,500));
    navigator.serviceWorker?.addEventListener('message',e=>{
-     if(e.source===navigator.serviceWorker.controller&&/^[a-f0-9-]{36}$/i.test(e.data?.chantLetter))open(e.data.chantLetter);
+     if(!valid(e.data?.chantLetter)||e.data.until<Date.now())return;
+     if(e.source&&e.source===sw())route(e.data.chantLetter);
+     else navigator.serviceWorker.getRegistration().then(reg=>{if(e.source&&reg?.active===e.source)route(e.data.chantLetter)}).catch(()=>{});
    });
  }
  return {enabled,owner,open,context,syncExcerpt};

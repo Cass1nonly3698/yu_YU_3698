@@ -156,16 +156,14 @@ function screen(){
  case 'self':return person('self',false)+'<div class="panel">'+imageField('selfAvatar','我的头像')+'<label class="field">昵称<input id="myName" maxlength="28" value="'+esc(ChantProfile.current.nickname)+'"></label><label class="field">个性签名<input id="mySignature" maxlength="120" value="'+esc(ChantProfile.current.signature)+'"></label>'+imageField('cover','朋友圈封面')+'<button class="primary" id="saveProfile">保存资料</button></div>';
  case 'group':return GroupChat.transcript(target);
  case 'groupInfo':return GroupChat.info(target);
- case 'groupArchive':return GroupChat.supplement(target);
  case 'model':return '<div class="panel" id="chantModels">正在读取设置…</div>';
  case 'backup':return '<button class="setting" id="socialVault">'+icon('archive')+'<span>完整加密备份</span>'+arrow+'</button>'+row('memory','聊天同步与隐私','leaf')+'<div class="panel"><h2>这台设备上的资料</h2><p class="caption">从这里备份时，会先取齐当前会话。微信原文、已保存的图片和个人资料会一起加密。</p></div>';
- case 'archive':return '<div class="panel"><p class="caption">从岸的主线里，选一段已经发出去的微信。</p><label class="field">原聊天<select id="sourcePair"></select></label><label class="field">发送人<select id="sourceAuthor"><option value="user">'+esc(ChantProfile.current.nickname)+'</option><option value="assistant">'+esc(name)+'</option></select></label><p id="sourceText" class="archive-original"></p><label>要补存的原话<textarea id="sourceQuote" rows="3"></textarea></label><button class="primary" id="saveQuote">补存这段微信</button></div>';
  case 'memoryDetails':return detailScreen();
  case 'alerts':case 'memory':return prefScreen();
  default:return '<div id="messages" class="chat"></div>';
  }
 }
-let sourcePairs=[],threadRequest=0;
+let threadRequest=0;
 function switchControl(id,label,on){
  return '<label class="field">'+label+'<input class="slide" type="checkbox" role="switch" id="'+id+'" '+(on?'checked':'')+'></label>';
 }
@@ -176,19 +174,6 @@ function detailScreen(){
  return '<div class="panel"><h2>哪些话会被同步？</h2><p>'+incomingScope+'</p><p>'+outgoingScope+'</p><p>暂停会停止使用和新增同步内容。分别关闭一个方向，会清除该方向的同步副本。原聊天会保留；已经发给模型的内容无法收回，已经形成的记忆需另行处理。</p></div>'+section('可同步的摘记')+
    '<div class="panel">'+(g?.snapshot?'<p>岸 · '+esc(JSON.parse(g.snapshot).map(r=>r.excerpt).join(' · '))+'</p>':'')+memoryItems.map(m=>'<p>微信 · '+esc(m.author==='user'?ChantProfile.current.nickname:name)+' · '+esc(m.text)+'</p>').join('')+
    (!g?.snapshot&&!memoryItems.length?'目前没有摘记。':'')+'</div><button class="setting" id="clearMemory">清除同步副本</button>';
-}
-function sourceText(){
- const pair=sourcePairs[Number(el('sourcePair').value)];
- if(view==='groupArchive')return GroupChat.source(pair);
- const side=el('sourceAuthor').value==='user'?'u':'a';
- el('sourceText').textContent=pair?pair[side].content:'还没有可补存的主线对话。';
- el('sourceQuote').value='';el('saveQuote').disabled=!pair;
-}
-async function loadSources(){
- const stamp=epoch,data=await (view==='groupArchive'?parent.ChantArchive.groupChoices():parent.ChantArchive.choices());
- if(stamp!==epoch)return;
- sourcePairs=data;el('sourcePair').innerHTML=data.map((pair,i)=>'<option value="'+i+'">'+esc(pair.u.content.slice(0,36))+'</option>').join('');
- sourceText();el('sourcePair').onchange=sourceText;el('sourceAuthor').onchange=sourceText;
 }
 function prefScreen(){
  if(!prefs&&view!=='memory')return '<p class="empty">正在读取设置…</p><button class="empty-action" id="retryPrefs">重新读取</button>';
@@ -277,14 +262,13 @@ function render(top){
  paintTabs();page.innerHTML=screen();page.scrollTop=top??0;
  if(view==='model')loadModels();
  if(view==='group'||view==='messages')GroupChat.refresh().catch(()=>say('群聊档案暂时打不开，请重新进入。','alert'));
- if(view==='archive'||view==='groupArchive')loadSources().catch(()=>say('取不到原聊天，稍后再打开试试。'));
  if(chat){setComposeKind(stored('compose-kind:'+target,'text'));const saved=!connection&&stored('thread:'+target,null);if(saved)paintThread(saved,top);refreshThread(top).catch(e=>say(e.message,'alert'));}
  if(['memory','memoryDetails'].includes(view)||(view==='alerts'&&!prefs))loadPrefs().catch(e=>say(e.message,'alert'));
 }
 async function loadPrefs(){const stamp=epoch;prefs=await request('preferences');if(['memory','memoryDetails'].includes(view)){const [g,m]=await Promise.all([request('sharing'),request('memory')]);sharingState=g;memoryItems=m.items;}if(stamp===epoch&&['alerts','memory','memoryDetails'].includes(view))page.innerHTML=view==='memoryDetails'?detailScreen():prefScreen();}
 async function refreshList(){
  const stamp=++loading;const [v,archive]=await Promise.all([request('inbox'),parent.ChantArchive.projection()]);if(stamp!==loading)return;
- list=v.letters;latest=v.latest||null;if(!connection)cache('latest',latest);const last=archive.reduce((a,b)=>!a||b.sortAt>=a.sortAt?b:a,null);if(last&&last.sortAt>=(latest?.sort_at??latest?.at??0))latest={archived:true,at:last.at,when:last.when,text:last.payload.text};if(!connection)cache('inbox',list);if(view==='messages'&&el('rows'))el('rows').innerHTML=listBody();
+ list=v.letters;latest=v.latest||null;if(!connection)cache('latest',latest);const last=archive.reduce((a,b)=>!a||b.sortAt>=a.sortAt?b:a,null);if(last&&last.sortAt>=(latest?.sort_at??latest?.at??0))latest={archived:true,at:last.at,when:last.when||(Number.isFinite(last.recordedAt)?'主线 '+date(last.recordedAt,false,Date.now(),'Asia/Shanghai'):''),text:last.payload.text};if(!connection)cache('inbox',list);if(view==='messages'&&el('rows'))el('rows').innerHTML=listBody();
 }
 function sizeDraft(){draft.style.height='auto';draft.style.height=Math.min(108,Math.max(40,draft.scrollHeight))+'px';el('send').hidden=!draft.value.trim();el('more').hidden=false;el('send').disabled=posting.has(target);el('send').textContent=posting.has(target)?'发送中':'发送'}
 new ResizeObserver(()=>{
@@ -303,14 +287,22 @@ function bubbleContent(m){
  }
  if(m.kind==='gift'){
   const canClaim=!v.claimed&&!m.localOnly&&m.author==='character';
-  return '<div class="bubble envelope"><small>'+icon('wallet')+'虚拟红包</small><strong>'+esc(v.note)+'</strong><span>'+esc((v.cents/100).toFixed(2))+' 元</span>'+(canClaim?'<button data-claim="'+esc(v.rid)+'">领红包</button>':'<small>'+(v.claimed?'已领取':m.localOnly?'原会话中待领取':'待领取')+'</small>')+'</div>';
+  const openable=m.author==='character'&&!m.localOnly;
+  const face='<small>'+icon('wallet')+'虚拟红包</small><strong>'+esc(v.note)+'</strong>'+
+    (canClaim?'':'<span>'+esc((v.cents/100).toFixed(2))+' 元</span>')+
+    '<small>'+(v.claimed?'已领取':m.localOnly?'原会话中待领取':canClaim?'拆红包':'待领取')+'</small>';
+  return openable?'<button class="bubble envelope" data-claim="'+esc(v.rid)+'">'+face+'</button>':'<div class="bubble envelope">'+face+'</div>';
  }
  if(m.kind==='voice')return '<details class="bubble voice-card"><summary>'+icon('voice')+'模拟语音 <small class="closed">转文字</small><small class="opened">收起</small></summary><p>'+text+'</p></details>';
  if(m.kind==='place')return '<div class="bubble place-card"><small>'+icon('place')+'剧情位置</small><p>'+text+'</p></div>';
  return '<p class="bubble">'+text+'</p>';
 }
+function shoreTime(ms){
+ if(!Number.isFinite(ms))return '发生时间未注明';
+ return '主线发送 '+new Date(ms+28800000).toISOString().slice(0,16).replace('T',' ')+'（北京）';
+}
 function bubble(m,prev){
- const origin=m.source&&(!prev||prev.source!==m.source||prev.when!==m.when)?'<p class="time">来自岸 · '+esc(m.at?'微信原文':m.when||'发生时间未注明')+'</p>':'';
+ const origin=m.source&&(!prev||prev.source!==m.source||prev.when!==m.when||(!m.when&&m.recordedAt!==prev.recordedAt))?'<p class="time">来自岸 · '+esc(m.at?'微信原文':m.when||shoreTime(m.recordedAt))+'</p>':'';
  const joined=prev&&prev.source===m.source&&prev.author===m.author&&!ChantTime.starts(m.at,prev.at)&&(!m.source||m.when===prev.when);
  const mine=m.author==='user',who=mine?'self':'qi';
  const native=connection&&!m.source&&!m.localOnly?' data-part="'+esc(m.id)+'" tabindex="0" aria-haspopup="dialog"':'';
@@ -323,7 +315,7 @@ function renderPart(messages,i){
 }
 function paintThread(data,top,animate=false){
  const old=threadData?.messages||[],messages=data.messages,stick=closeToEnd(),was=page.scrollTop;
- if(threadData&&old.length===messages.length&&old.every((m,i)=>m.id===messages[i].id&&m.payload.claimed===messages[i].payload.claimed))return;
+ if(threadData&&old.length===messages.length&&old.every((m,i)=>m.id===messages[i].id&&m.revision===messages[i].revision&&m.payload.claimed===messages[i].payload.claimed))return;
  const append=animate&&old.length>0&&old.every((m,i)=>messages[i]?.id===m.id&&messages[i]?.payload.claimed===m.payload.claimed);
  const ticket=++playing;threadData=data;
  if(!append){el('messages').replaceChildren();messages.forEach((_,i)=>renderPart(messages,i));if(top!==undefined)page.scrollTop=top;else if(!old.length||stick)bottom();else page.scrollTop=was;return;}
@@ -512,19 +504,14 @@ async function click(e){
  if(b.dataset.write||b.id==='typeExit'){setComposeKind(b.dataset.write||'text');el('tray').hidden=true;draft.focus();return;}
  if(b.dataset.pin)return togglePin(b.dataset.pin);
  if(b.hasAttribute('data-tab'))return root(b.dataset.tab);
+ if(b.dataset.go==='archive')return parent.ChantPicker.open(null,'private');
  if(b.hasAttribute('data-go'))return go(b.dataset.go);
  if(b.dataset.letter){anchor=b.dataset.letter==='qi'?null:b.dataset.letter;return go('chat','qi');}
  if(b.dataset.group)return go('group',b.dataset.group);
  if(b.hasAttribute('data-group-photo'))return GroupChat.showPhoto(b.dataset.groupPhoto);
- if(b.id==='groupSupplement')return go('groupArchive',target);
+ if(b.id==='groupSupplement')return parent.ChantPicker.open(null,target);
  if(b.dataset.emoji){if(draft.value.length-(draft.selectionEnd-draft.selectionStart)+b.dataset.emoji.length>draft.maxLength){say('这条消息写满了，分两条发吧。');return;}draft.setRangeText(b.dataset.emoji,draft.selectionStart,draft.selectionEnd,'end');draft.dispatchEvent(new Event('input'));draft.focus();return;}
  switch(b.id){
- case 'saveQuote':{
-   const pair=sourcePairs[Number(el('sourcePair').value)];if(!pair)return;
-   const selected=view==='groupArchive'?GroupChat.selection():{sender:el('sourceAuthor').value,text:el('sourceQuote').value};
-   await parent.ChantArchive.save(pair.u.id,pair.a.id,[selected],{manual:true,revision:pair.revision});
-   back();say('这段微信已补存');return;
- }
  case 'later':cache('introduced',true);return render(page.scrollTop);
  case 'socialVault':{
    b.disabled=true;
@@ -566,14 +553,24 @@ page.addEventListener('input',e=>{if(e.target.id==='filter'){filter=e.target.val
 page.onscroll=()=>{el('latest').hidden=view!=='chat'||closeToEnd()};
 button('emote','smile','表情');button('more','more','更多');el('latest').innerHTML=icon('down');
 parent.addEventListener('chant-archives-changed',refreshGroupArchive);
-function refreshGroupArchive(){if(['group','messages'].includes(view))GroupChat.refresh().catch(()=>{})}
+function refreshGroupArchive(){if(view==='chat')refreshThread(page.scrollTop).catch(()=>say('请同步消息后再看。'));if(['group','messages'].includes(view))GroupChat.refresh().catch(()=>{})}
 window.addEventListener('pagehide',()=>parent.removeEventListener('chant-archives-changed',refreshGroupArchive),{once:true});
 window.addEventListener('offline',()=>say('网络暂时断开，草稿已保留。','alert'));
 async function foreground(){if(document.hidden)return;void parent.ChantTrial?.collect().catch(()=>{});await syncClock();void parent.ChantLab?.syncExcerpt?.();await refreshList();if(view==='chat')await refreshThread(undefined,true);}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGroupArchive()});
 document.addEventListener('visibilitychange',()=>foreground().catch(()=>{}));window.addEventListener('online',()=>foreground().catch(()=>{}));
 setInterval(()=>foreground().catch(()=>{}),20000);
-window.addEventListener('message',e=>{if(e.origin===location.origin&&e.source===parent&&e.data?.chantLetter){anchor=e.data.chantLetter;go('chat','qi')}});
+let lastRoute='',lastRouteAt=0;
+function openLetter(id){
+ if(!/^[a-f0-9-]{36}$/i.test(id))return;
+ if(id!==lastRoute||Date.now()-lastRouteAt>3000){
+   lastRoute=id;lastRouteAt=Date.now();anchor=id;
+   if(view==='chat'&&target==='qi')refreshThread().catch(()=>say('暂时没能打开新消息，请联网后同步消息。'));
+   else go('chat','qi');
+ }
+ parent.postMessage({chantOpened:id},location.origin);
+}
+window.addEventListener('message',e=>{if(e.origin===location.origin&&e.source===parent&&e.data?.chantLetter)openLetter(e.data.chantLetter)});
 function fit(){if(window.visualViewport)document.documentElement.style.setProperty('--vh',Math.min(innerHeight,visualViewport.height)+'px')}
 window.visualViewport?.addEventListener('resize',fit);fit();
 let previewUrl='';
@@ -604,7 +601,8 @@ ChantProfile.load().then(failed=>{
  if(failed.length)say('有图片没能打开，其他资料已保留。可在个人资料中重新选择。','alert');
 }).catch(()=>say('暂时读不到本机资料，可稍后重新打开。'));
 render();
-const direct=new URLSearchParams(location.search).get('letter');if(direct){anchor=direct;go('chat','qi');}
+const direct=new URLSearchParams(location.search).get('letter');if(direct)openLetter(direct);
+parent.postMessage('chant-frame-ready',location.origin);
 syncClock().catch(()=>{});
 loadPrefs().then(()=>{if(view==='chat'&&threadData){const data=threadData,top=page.scrollTop;threadData=null;paintThread(data,top);}}).catch(()=>{});
 refreshList().then(()=>{if(view==='chat'&&threadData)readConversation()}).catch(e=>say(e.message,'alert'));

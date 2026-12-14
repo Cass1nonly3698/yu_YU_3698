@@ -110,3 +110,13 @@
 :root[style*="--cover"] .my-profile-cover{display:block;width:100%;height:clamp(170px,49vw,265px);background:var(--cover) center/cover no-repeat}
 
 .budgetPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.budgetPair input{min-width:0;width:100%;font-size:16px;box-sizing:border-box}
+
+button.bubble.envelope{text-align:left;cursor:pointer}
+.gift-paper{position:relative;display:grid;justify-items:center;align-content:start;gap:18px;min-height:256px;padding:35px 20px;border-radius:14px;overflow:hidden;text-align:center;color:#fff2d9;background:#b94d53}
+.gift-paper strong{font-weight:500;font-size:18px;overflow-wrap:anywhere;min-width:0}
+.gift-paper:before{content:'';position:absolute;inset:0 -30% 32%;border-radius:0 0 50% 50%;background:#cd5a59;border-bottom:1px solid #e69a80}
+.gift-paper>*{position:relative}.gift-paper #openGift{width:68px;height:68px;border-radius:50%;margin-top:15px;font-size:26px;background:#ffe0a4;color:#834936;box-shadow:0 2px 0 #ce955b;border:3px double #daa46d;opacity:1}
+.gift-total{margin:14px 0;font-size:30px;font-weight:500;color:#ffe2ad}#mediaBody .gift-total small{color:#fff2d9;display:block;margin-top:10px;font-size:13px}
+@keyframes packet-flip{to{transform:perspective(240px) rotateY(360deg)}}
+@keyframes packet-shown{from{transform:translateY(6px);opacity:.15}}
+@media(prefers-reduced-motion:no-preference){#openGift.turning{animation:packet-flip .4s ease-in-out}.gift-total{animation:packet-shown .24s ease-out}}

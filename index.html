@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="assets/css/shell-collection.css?v=2">
     <link rel="stylesheet" href="assets/css/couple-calendar.css?v=6">
 <link rel="stylesheet" href="assets/css/weather-meter.css?v=1">
-<link rel="stylesheet" href="./chant/public/bridge.css"><script src="./assets/js/chant-history.js"></script><script src="./assets/js/chant-long-memory.js"></script><script src="./assets/js/chant-groups.js"></script><script src="./assets/js/chant-archive.js"></script><meta name="chant-service" content="https://chant.ourshore.love"><script src="./assets/js/chant-connection.js?v=series-1"></script><script src="./assets/js/chant-bridge.js"></script>
+<link rel="stylesheet" href="./chant/public/bridge.css"><script src="./assets/js/chant-history.js"></script><script src="./assets/js/chant-long-memory.js"></script><script src="./assets/js/chant-groups.js"></script><script src="./assets/js/chant-archive.js?v=1214"></script><meta name="chant-service" content="https://chant.ourshore.love"><script src="./assets/js/chant-connection.js?v=1214"></script><script src="./assets/js/chant-bridge.js?v=1214"></script><script src="./assets/js/chant-picker.js?v=1214"></script>
     <style>
       .journal-card-recovery > .cal-receipt.journal-editor {gap:8px;grid-template-columns:minmax(0,1fr)}
       .journal-editor textarea,.journal-editor select,.journal-editor input {font-size:16px;color:#293e50;background:#fff;min-width:0;max-width:100%;border-radius:7px;padding:6px 8px}
@@ -54,7 +54,31 @@
       .journal-card-recovery > .journal-editor button {text-decoration:none;padding:6px 10px;text-align:center;border-radius:8px;background:#fff;color:#365870}
       .journal-editor details button {width:100%;margin-top:6px}
       .journal-card-recovery > .journal-editor > button:last-child {background:transparent;color:inherit}
-    </style>
+    .letter-box{display:flex;flex-direction:column;min-height:0;padding:16px;max-height:82vh;max-height:calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+.letter-box>div{flex:none;flex-wrap:wrap}.letter-box button{white-space:nowrap;min-height:40px}.letter-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;overflow-wrap:anywhere}
+#app .message-stack>.message-action-bar{top:calc(100% + 7px);bottom:auto!important;margin:0!important;height:auto;max-width:min(390px,calc(100vw - 76px));width:max-content;flex-wrap:wrap}
+#app .message-stack:has(>.message-action-bar){margin-bottom:8px}
+@media(max-width:520px){
+ #app .message-stack>.message-action-bar>.message-action-button{flex:1 0 32px;min-width:32px;height:36px;width:32px}
+ #app .message-stack:has(>.message-action-bar:has(>button:nth-child(8))){margin-bottom:45px}
+}
+.chant-select{box-sizing:border-box;background:#fcfbfa;color:#484541;max-height:calc(94dvh - env(safe-area-inset-bottom) - env(safe-area-inset-top));width:min(94vw,440px);max-width:94vw;padding:0;border:none;border-radius:16px;font:15px/1.55 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow:hidden;margin:auto}
+.chant-select[open]{display:flex;flex-direction:column}
+.chant-select::backdrop{background:#23192052}
+.chant-select header,.chant-select .pick-all{display:flex;align-items:center;justify-content:space-between;flex:none}
+.chant-select header{padding:5px 12px;border-bottom:1px solid #eae5e0}
+.chant-select header strong{font-size:17px;font-weight:550}
+.chant-select button,.chant-select summary{min-height:44px;padding:10px 6px;color:#a65374;cursor:pointer}
+.chant-select button:disabled{opacity:.4}
+.chant-select section{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 18px;overflow-wrap:anywhere}
+.chant-select label:not([hidden]){display:block;margin:6px 0 14px;font-size:13px;color:#746a68}
+.chant-select select,.chant-select textarea{display:block;box-sizing:border-box;min-width:0;width:100%;max-width:100%;background:white;padding:10px;border-radius:9px;border:1px solid #eae5e0;font-size:16px;min-height:44px;color:#484541;margin-top:5px;overflow-wrap:anywhere;text-overflow:ellipsis;user-select:text;-webkit-user-select:text}
+.chant-select .pick:not([hidden]){display:flex;align-items:center;gap:12px;font-size:15px;white-space:pre-wrap;margin:0;padding:12px 2px;color:#484541;border-top:1px solid #eae5e0}
+.chant-select .pick span{min-width:0}.chant-select .pick b{color:#48799d;font-size:13px;font-weight:500}
+.chant-select .pick img{width:88px;border-radius:6px}.chant-select input{flex:none;width:19px;height:19px;accent-color:#c47791}
+.chant-select footer{padding:11px 18px;font-size:13px;background:#f5e3e9;color:#83405a}
+
+</style>
 <style>
 #memory-repair{width:min(94vw,580px);max-height:86dvh;overflow:auto;overscroll-behavior:contain;margin:auto;border:none;border-radius:15px;padding:0 16px 18px;background:#fcfbfa;color:#484541;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
 #memory-repair::backdrop{background:rgba(25,36,46,.34)}
@@ -841,7 +865,7 @@
                                     {{ msg.name || (msg.role === 'user' ? user.name : (currentCharacter.name || 'Unknown')) }}
                                 </div>
                                 <!-- Message Bubble -->
-                                <div class="group relative min-w-0 max-w-full"
+                                <div class="group message-stack relative min-w-0 max-w-full"
                                     :class="{'w-full': messageUsesWideLayout(msg) || msg.isEditing_Message, 'message-edit-group': msg.isEditing_Message}">
                                     <div @click="handleGeneratedImageReroll($event, index)"
                                         :class="['msg-bubble-glass p-0 text-sm md:text-base leading-relaxed overflow-hidden',
@@ -1036,10 +1060,10 @@
                                             </div>
                                             <!-- Main Part -->
                                             <template v-if="parseCot(msg.content).main">
-                                                <div v-if="msg.role === 'assistant' && formatRealTimeHeading(msg.realTimeDisplay)"
+                                                <div v-if="messageClock(msg)"
                                                     class="mb-2 text-xs text-gray-500" data-real-time-heading
-                                                    :title="formatRealTimeHeadingZone(msg.realTimeDisplay)">
-                                                    <span class="sr-only">现实时间</span>{{ formatRealTimeHeading(msg.realTimeDisplay) }}
+                                                    :title="formatRealTimeHeadingZone(messageClock(msg))">
+                                                    <span class="sr-only">现实时间</span>{{ formatRealTimeHeading(messageClock(msg)) }}
                                                 </div>
                                                 <template
                                                     v-if="index === chatHistory.length - 1 && isGenerating">
@@ -1083,7 +1107,7 @@
 
                                     <div v-if="activeStoryBranchId==='main' && msg.role==='assistant' && !msg.isEditing_Message">
                                         <p v-if="journalIssue?.index===index && journalIssue.id===msg.id" role="status" class="text-xs px-3 py-2">{{journalIssue.message}}</p>
-                                            <div v-if="journalInline(msg) && cardPair(msg,index)" class="cal-receipts journal-card-recovery">
+                                            <div v-if="journalInline(msg) && cardPair(msg,index) && (cardDraftAt(msg,index)||journalCardPicker?.id===msg.id)" class="cal-receipts journal-card-recovery">
                                                 <article v-if="journalCardPicker?.id===msg.id" class="cal-receipt journal-editor">
                                                     <label>长按选取爹地的留言
                                                         <textarea readonly rows="5" class="w-full" aria-label="卡片原文（可选取）" :value="journalCardPicker.plain"
@@ -1123,14 +1147,14 @@
                                                             <button type="button" :disabled="!!journalRecoveryBusy" @click="retryJournalDraft(cardPair(msg,index),draft)">继续补存原稿</button>
                                                         </template>
                                                     </article>
-                                                    <button type="button" class="text-xs" @click="openJournalCard(msg,index)">{{draft?.status?'核对手札与测量':'从卡片选段补存手札'}}</button>
+
                                                 </template>
                                             </div>
                                         <button v-if="isMessageThinkingOrRunning(msg) && !isGenerating" type="button" class="message-action-button" aria-label="补存手札" @click="openManual(msg,index)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 12Q14 0 22 12Q14 24 6 12L2 8v8Z"/></svg></button>
                                     </div>
                                     <!-- Message Actions -->
                                     <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
-                                        :class="['message-action-bar absolute bottom-0 -mb-9 md:-mb-10 flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100']">
+                                        :class="['message-action-bar absolute flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100']">
                                         <button v-if="index === chatHistory.length - 1 && (msg.role === 'user' || chatHistory.slice(0, index).some(m => m.role === 'user'))"
                                             @click="regenerateMessage(index)"
                                             class="message-action-button"
@@ -1146,13 +1170,16 @@
                                             class="message-action-button journal-fish" @click="openManual(msg,index)"
                                             :title="manualAuthor(msg)==='user'?'补存留言':'补存手札'" :aria-label="manualAuthor(msg)==='user'?'补存留言':'补存手札'">
                                             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M6.5 12C9 7.5 13.5 5 17 7s5 5 5 5-1.5 3-5 5-8-.5-10.5-5ZM6.5 12 2 7.5v9L6.5 12ZM12 7l-1-2.5 4 1.7M16 11.5h.1"/>
+                                                <path transform="translate(24 0) scale(-1 1)" d="M6.5 12C9 7.5 13.5 5 17 7s5 5 5 5-1.5 3-5 5-8-.5-10.5-5ZM6.5 12 2 7.5v9L6.5 12ZM12 7l-1-2.5 4 1.7M16 11.5h.1"/>
                                             </svg>
+                                        </button>
+                                        <button type="button" v-if="activeStoryBranchId==='main' && canPickWechat(msg)" class="message-action-button" aria-label="补存微信" title="补存微信" @click="pickWechat(msg)">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15a8 8 0 1 1 5 4l-5 1 1-4Z"/><path d="M9 12h6m-3-3v6"/></svg>
                                         </button>
                                         <button v-if="messageMemoryCitationNos(msg) || hasWorldCitation(msg)" type="button"
                                             @click="openMessageCitations(msg)" class="message-action-button memory-brain" title="查看这条回复的记忆依据" aria-label="记忆依据">
                                             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M12 5a3 3 0 0 0-6 0v.6a4 4 0 0 0-2 6.7 4 4 0 0 0 2 6.5 3 3 0 0 0 6 .2V5Zm0 0a3 3 0 0 1 6 0v.6a4 4 0 0 1 2 6.7 4 4 0 0 1-2 6.5 3 3 0 0 1-6 .2M8 9a4 4 0 0 0 4-4 4 4 0 0 0 4 4M4 12.3 6 12m14 .3L18 12M6 19a3 3 0 0 1 2-3m10 3a3 3 0 0 0-2-3"/>
+                                                <path d="M12 6a3 3 0 0 0-6 0 4 4 0 0 0-2 6 4 4 0 0 0 2 6 3 3 0 0 0 6 0V6a3 3 0 0 1 6 0 4 4 0 0 1 2 6 4 4 0 0 1-2 6 3 3 0 0 1-6 0M8 10q4 0 4 4m0 1q0-4 4-4"/>
                                             </svg>
                                         </button>
                                         <button v-if="msg.role==='assistant' || msg.role==='user'" type="button" class="message-action-button shell-bookmark"
@@ -2659,6 +2686,8 @@
                             <p v-if="reviewState.busy" role="status">{{reviewState.progress||'正在核对…'}}</p>
                             <button type="button" v-if="reviewState.busy&&reviewState.pending" @click="repairAction('stop')">停在这里</button>
                             <fieldset :disabled="reviewState.busy" v-show="!reviewState.busy">
+                                <p v-if="reviewState.note" role="status">{{reviewState.note}}</p>
+                                <button type="button" v-if="reviewState.unsaved" @click="repairAction('save')">保存进度</button>
                                 <template v-if="reviewState.stage==='start'">
                                     <p>粘贴之前核对好的清单。先在本机找出对应的原话，不会发送或改动内容。</p>
                                     <textarea v-model="reviewState.text" rows="4" aria-label="核对清单" placeholder="在这里粘贴清单"></textarea>
@@ -2668,9 +2697,9 @@
                                     <p>找到 {{reviewState.rows.length}} 轮，涉及 {{reviewState.groups.length}} 个压缩组。先看混合交流，删掉梦境、番外里的具体情节，只留主线上说过的话和回应。每轮请删去非主线细节。可以删去一方整段，不用改写原话。</p>
                                     <details v-for="row in reviewState.rows.filter(r=>r.mixed)" :key="row.n" open>
                                         <summary>第 {{row.n}} 轮 · {{row.approved?'已核对':'请核对'}}</summary>
-                                        <label>我<textarea rows="4" v-model="row.user" @input="row.approved=false"></textarea></label>
-                                        <label>对方<textarea rows="6" v-model="row.reply" @input="row.approved=false"></textarea></label>
-                                        <label class="agree"><input type="checkbox" v-model="row.approved">只把以上主线内容交给章章</label>
+                                        <label>我<textarea rows="4" v-model="row.user" @input="row.approved=false;repairAction('remember')"></textarea></label>
+                                        <label>对方<textarea rows="6" v-model="row.reply" @input="row.approved=false;repairAction('remember')"></textarea></label>
+                                        <label class="agree"><input type="checkbox" v-model="row.approved" @change="repairAction('remember')">只把以上主线内容交给章章</label>
                                     </details>
                                     <details>
                                         <summary>查看其他 {{reviewState.rows.filter(r=>!r.mixed).length}} 轮主线原话</summary>
@@ -3232,13 +3261,13 @@
         <!-- Backup & Transfer dialog: upload on one device, download with the key on another -->
         <modal-shell :show="showMailbox" @close="showMailbox = false" overlay-class="z-[70] p-4"
             panel-class="bg-white rounded-2xl border border-gray-200 w-full max-w-lg flex flex-col shadow-2xl overflow-hidden">
-            <div class="p-5 max-h-[80vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="mailbox-title">
+            <div class="letter-box" role="dialog" aria-modal="true" aria-labelledby="mailbox-title">
                 <div class="flex items-center justify-between gap-3 mb-3">
                     <h2 id="mailbox-title" class="text-lg font-bold text-gray-800">老公的留言箱 💌</h2>
                     <button type="button" v-if="mailboxMessages.length" @click="exportMailbox" class="text-xs text-primary-600">导出留言</button>
                     <button type="button" @click="showMailbox = false" class="p-2 text-gray-500" aria-label="关闭留言箱">关闭</button>
                 </div>
-                <p class="text-xs text-gray-500 mb-4">{{ currentCharacter?.name }}的日常通讯。时间为现实北京时间；愿望和计划不代表已发生的剧情。留言不推进主线，也不进入长期记忆。</p>
+                <section class="letter-scroll"><p class="text-xs text-gray-500 mb-4">{{ currentCharacter?.name }}的日常通讯。时间为现实北京时间；愿望和计划不代表已发生的剧情。留言不推进主线，也不进入长期记忆。</p>
                 <div v-if="mailboxIssue" role="status" class="mb-3 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
                     <span class="text-xs text-gray-500">{{ formatMailboxTime(mailboxIssue.at) }} · 收取记录</span>
                     <p>{{ mailboxIssueMessages[mailboxIssue.reason] }}</p>
@@ -3260,8 +3289,9 @@
                     <li v-for="message in [...mailboxMessages].reverse()" :key="message.id" class="rounded-xl border border-primary-100 bg-primary-50/40 p-4">
                         <div class="text-[11px] text-gray-500 mb-2">{{ formatMailboxTime(message.createdAt) }} · 北京时间 · {{ message.developmentTest ? '测试留言' : '日常留言' }}</div>
                         <p class="text-sm text-gray-800 whitespace-pre-wrap break-words">{{ message.content }}</p>
+                        <button type="button" aria-label="删除这封小纸条" class="text-xs text-gray-500" style="min-height:44px;min-width:44px" @click="deleteLetter(message)">删除</button>
                     </li>
-                </ol>
+                </ol></section>
             </div>
         </modal-shell>
 
