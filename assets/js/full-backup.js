@@ -323,9 +323,9 @@
                     !['nickname','signature'].includes(k) || typeof val !== 'string') bad();
             }
         } else if (v.id !== key.slice(MEDIA.length) || !validFile(v.blob) || typeof v.label !== 'string' ||
-            ['favorite','allowed','used'].some(k=>k in v && typeof v[k] !== 'boolean') ||
+            (v.groups!==undefined&&(!Array.isArray(v.groups)||v.groups.some(k=>!['family','art','sea'].includes(k))))||['favorite','allowed','used','linked','background'].some(k=>k in v && typeof v[k] !== 'boolean') ||
             (v.holds !== undefined && (!Array.isArray(v.holds)||v.holds.some(id=>typeof id!=='string'))) ||
-            Object.keys(v).some(k=>!['id','blob','label','favorite','allowed','holds','used'].includes(k))) bad();
+            Object.keys(v).some(k=>!['id','blob','label','favorite','allowed','holds','used','linked','background','groups'].includes(k))) bad();
     }
     const historyApi=()=>typeof module==='object'&&module.exports?require('./chant-history.js'):globalThis.ChantHistory;
     function validate(snapshot) {

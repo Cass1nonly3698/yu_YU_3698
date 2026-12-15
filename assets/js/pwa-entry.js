@@ -8,6 +8,24 @@
     if (controller?.scriptURL === expected && url.searchParams.get('entry') === 'notice') {
         try { controller.postMessage({type:'an-entry-delivered-v1'}); } catch (_) { /* Letter remains usable. */ }
     }
+    try{
+    const bareStart = new URL('push-test.html',url);
+    if(window.top===window&&url.href===bareStart.href&&
+        (navigator.standalone===true||matchMedia('(display-mode: standalone)').matches)&&
+        localStorage.getItem('ChantAccess:'+new URL('./',url).pathname+':owner')){
+        const r=indexedDB.open('ShoreChantClick:'+new URL('index.html',url).pathname,1);
+        r.onupgradeneeded=()=>r.result.createObjectStore('clicks');
+        r.onsuccess=()=>{
+            const db=r.result,q=db.transaction('clicks').objectStore('clicks').get('latest');
+            q.onsuccess=()=>{
+                const p=q.result;
+                if(!p?.client&&p?.until>Date.now()&&/^[0-9a-f-]{36}$/i.test(p.chantLetter)&&location.href===url.href)
+                    location.replace(new URL('index.html',url).href);
+            };
+            db.close();
+        };
+    }
+    }catch{/* Restricted storage must not interrupt ordinary startup. */}
     const nav = performance.getEntriesByType('navigation')[0];
     const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
     // Some engines count their initial about:blank entry. It is not a previous app page.

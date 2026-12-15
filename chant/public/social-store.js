@@ -38,6 +38,8 @@ const ChantSocial = (() => {
  function person(id){return current?.profiles.find(p=>p.id===id)}
  function friends(s,a,b){
   if(a===b||a==='self'||b==='self')return true;
+  if([a,b].some(id=>['muchuan','xingzhou'].includes(id)))
+    return [a,b].every(id=>['muchuan','xingzhou'].includes(id)&&s.profiles.some(p=>p.id===id));
   if(a==='qi'||b==='qi')return !!s.profiles.find(p=>p.id===(a==='qi'?b:a))?.qiFriend;
   return false; // Unspecified NPC-to-NPC relationships are private.
  }
@@ -49,10 +51,10 @@ const ChantSocial = (() => {
   if(!current)return [];
   return current.posts.filter(p=>visible(current,p,id)).map(p=>{
    const comments=[];
-   for(const c of p.comments)if(friends(current,c.author,id)&&(!c.reply||comments.some(x=>x.id===c.reply)))comments.push(c);
+   for(const c of p.comments)if(visible(current,p,c.author)&&friends(current,c.author,id)&&(!c.reply||comments.some(x=>x.id===c.reply)))comments.push(c);
    const {viewers,...content}=p;
    if(p.author===id)content.viewers=[...viewers];
-   return {...content,likes:p.likes.filter(a=>friends(current,a,id)),comments};
+   return {...content,likes:p.likes.filter(a=>visible(current,p,a)&&friends(current,a,id)),comments};
   }).sort((a,b)=>b.at-a.at);
  }
  async function savePost(id,text,photos,viewers,place=''){

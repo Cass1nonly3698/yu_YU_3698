@@ -1157,6 +1157,16 @@ const app = createApp({
         };
         const globalWorldInfo = ref([]);
         const worldInfo = ref([]);
+        const importingBook=ref(false),bookPage=ref(1),bookSize=48;
+        const bookPages=computed(()=>Math.max(1,Math.ceil(worldInfo.value.length/bookSize)));
+        watch(bookPages,n=>{bookPage.value=Math.min(n,bookPage.value)});
+        const bookStart=computed(()=>(bookPage.value-1)*bookSize);
+        const bookRows=computed(()=>worldInfo.value.slice(bookStart.value,bookStart.value+bookSize));
+        function showBookPage(page){
+            bookPage.value=page;
+            nextTick(()=>document.querySelector('#worldinfo-list')?.scrollIntoView({block:'start'}));
+        }
+        let installingBook=false,bookRevision=0;
         const globalUiTemplates = ref([]);
         const recentGenerationTimes = ref([]);
         const currentWaitTime = ref('0.0');
@@ -1561,6 +1571,7 @@ const app = createApp({
                             movedElement,
                             element.children[oldIndex < newIndex ? oldIndex : oldIndex + 1]
                         );
+                        if(elementId==='worldinfo-list'){oldIndex+=bookStart.value;newIndex+=bookStart.value}
                         const item = items.value.splice(oldIndex, 1)[0];
                         items.value.splice(newIndex, 0, item);
                         saveData();
@@ -1993,8 +2004,9 @@ const app = createApp({
         // Sync World Info and Regex to Current Character
         watch(worldInfo, (newVal) => {
             // 切换或加载角色时世界书本就是“全局 + 该角色”拼出来的，无需反向同步，省下整份世界书的几轮序列化。
-            if (_isApplyingCharacterScopedData) return;
-            const normalized = JSON.parse(JSON.stringify(newVal)).map(normalizeWorldInfoEntry);
+            ++bookRevision;
+            if (_isApplyingCharacterScopedData||installingBook) return;
+            const normalized = newVal.map(normalizeWorldInfoEntry);
             const globalEntries = normalized.filter(entry => entry.scope === 'global');
             if (JSON.stringify(globalWorldInfo.value) !== JSON.stringify(globalEntries)) {
                 globalWorldInfo.value = globalEntries;
@@ -2445,13 +2457,13 @@ const app = createApp({
             char?.uiTemplates,
             char?.recentGenerationTimes
         ]), () => {
-            if (_initComplete && !suspendCharacterAutoSave) debouncedCharacterSave();
+            if (_initComplete && !suspendCharacterAutoSave && !installingBook) debouncedCharacterSave();
         });
         // This display-only toggle saves its allowlisted preference without resaving chat or memory.
         const settingsForAutoSave = () => Object.fromEntries(Object.keys(settings)
             .filter(key => key !== 'showMemoryCitations' && key !== 'residenceNavPosition' && key !== 'recallChannelLimits').map(key => [key, settings[key]]));
         watch([settingsForAutoSave, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
-            if (!_initComplete) return;
+            if (!_initComplete||installingBook) return;
             debouncedSave();
         }, { deep: true });
 
@@ -3971,6 +3983,27 @@ const app = createApp({
                 showToast(`单次最多上传 ${MAX_CHAT_IMAGES} 张图片`, 'warning');
                 return;
             }
+            if(globalThis.ChantLab?.owner()===currentCharacter.value?.uuid&&activeStoryBranchId.value==='main'&&globalThis.ShoreAssets){
+                // Keep the OS picker inside a user gesture. No permission is granted by selecting an image.
+                const d=document.createElement('dialog');d.className='chant-select';
+                d.innerHTML='<header><button>取消</button><strong>选择图片</strong><button>相册</button></header><section><div class="chant-shelf"></div></section>';
+                document.body.append(d);d.onclose=()=>d.remove();d.querySelector('button').onclick=()=>d.close();
+                d.querySelector('button:last-child').onclick=()=>{d.close();input?.click()};
+                d.showModal();
+                ShoreAssets.load().then(()=>{
+                  if(!d.open)return;
+                  const box=d.querySelector('.chant-shelf');
+                  for(const a of ShoreAssets.library()){
+                    const b=document.createElement('button'),img=document.createElement('img'),url=URL.createObjectURL(a.blob);
+                    d.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
+                    img.src=url;b.append(img,a.label);
+                    b.onclick=()=>{d.close();handleChatImageSelection({target:{files:[a.blob]}})};
+                    box.append(b);
+                  }
+                  if(!box.children.length)d.querySelector('section').textContent='从相册选择一张图片吧。';
+                }).catch(()=>{d.querySelector('section').textContent='表情暂时打不开，还可以从相册选择。'});
+                return;
+            }
             input?.click();
         };
         const handleChatImageSelection = async (event) => {
@@ -3993,7 +4026,10 @@ const app = createApp({
                 const images = await Promise.all(files.map(async file => ({
                     id: generateUUID(),
                     name: file.name,
-                    dataUrl: await window.RPHubUtils.prepareChatImage(file)
+                    dataUrl: await window.RPHubUtils.prepareChatImage(file,true),
+                    ...(['image/png','image/gif','image/webp'].includes(file.type)?{original:await new Promise((ok,no)=>{
+                       const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(file);
+                    })}:{})
                 })));
                 if (selectionEpoch !== chatImageSelectionEpoch) return;
                 pendingChatImages.value.push(...images);
@@ -4011,7 +4047,7 @@ const app = createApp({
             recordProactiveInteraction();
             const content = userInput.value.trim();
             const cardInteraction = pendingCardInteraction.value;
-            const imageAttachments = pendingChatImages.value.map(({ dataUrl }) => ({ dataUrl }));
+            const imageAttachments = pendingChatImages.value.map(({ dataUrl,original }) => original?{dataUrl,original}:{dataUrl});
             const startTime = Date.now(); // Record click time
             userInput.value = '';
             clearPendingCardInteraction();
@@ -4671,6 +4707,9 @@ const app = createApp({
         const referenceChoice=ref(null), referenceOptions=ref([]), referenceMode=ref('once'), referenceId=ref(''), referenceOpen=ref(false), referenceHint=ref('');
         const canReference=computed(()=>activeStoryBranchId.value==='main' && memorySettings.enabled && memorySettings.worldRecall===true && !!currentCharacter.value);
         const turnReferences=new WeakMap();
+        // Only this generation and its existing continuations share this lease.
+        // Keep it outside prompts, chat history and backup serialization.
+        const archiveTurns=new WeakMap();
         let pickerVersion=0;
         function clearReference(){referenceChoice.value=null;}
         watch([()=>currentCharacter.value?.uuid,()=>memorySettings.enabled,()=>memorySettings.worldRecall],clearReference,{flush:'sync'});
@@ -5136,7 +5175,12 @@ const app = createApp({
             let mailboxBody;
             let wasCancelled = false;
             let toolResponse = null;
-            let archiveOffered=false,archiveQuotes=null,lifeTicket;
+            let archiveOffered=false,lifeTicket;
+            const handoff=activeToolDepth && archiveTurns.get(recallTurn);
+            const resumesArchive=!!handoff && handoff.owner===generationCharacterId && handoff.user===latestUserMessage &&
+                handoff.reply===continueAssistantMessageId && requestBranch===STORY_BRANCH_MAIN_ID && !proactive && !mailbox;
+            let archiveQuotes=resumesArchive?handoff.quotes:null,archiveScene=resumesArchive?handoff.scene:null;
+            const mediaLease=resumesArchive?handoff.lease:{};
             const requestToolUis = new Map();
             const requestSignal = abortController.value.signal;
 
@@ -5605,7 +5649,7 @@ const app = createApp({
                     } : null,
                     maxAttempts: proactive ? 1 : 3,
                     replyInTool: isTruncationEnabled.value,
-                    tools: [...buildActiveToolDefinitions(requestTools),...(archiveOffered?[await ChantArchive.toolDefinition()]:[])],
+                    tools: [...buildActiveToolDefinitions(requestTools),...(archiveOffered?[await ChantArchive.toolDefinition(chatHistory.value,latestUserMessage.id,mediaLease)]:[])],
                     requireTool: activeToolDepth === 0 && requestTools.some(t=>!['family-calendar','family-journal'].includes(t.type)) && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
@@ -5653,10 +5697,16 @@ const app = createApp({
                     const calls=responseResult.toolCalls.filter(call=>call.function?.name===ChantArchive.toolName);
                     if(calls.length){
                         responseResult.toolCalls=responseResult.toolCalls.filter(call=>call.function?.name!==ChantArchive.toolName);
+                        const completedCalls=calls.flatMap(call=>{
+                            try{const item=JSON.parse(call.function.arguments);return item&&typeof item==='object'?[item]:[]}catch{return []}
+                        });
+                        const args=completedCalls[0];
+                        const complete=['stop','tool_calls'].includes(responseResult.finishReason);
+                        if(complete&&args){
+                            archiveQuotes=completedCalls.flatMap(item=>Array.isArray(item.sent)?item.sent:[]);
+                            archiveScene=completedCalls.at(-1).scene;
+                        }
                         if(!responseResult.toolCalls.length){
-                            let args;try{args=JSON.parse(calls[0].function.arguments)}catch{}
-                            const complete=['stop','tool_calls'].includes(responseResult.finishReason);
-                            if(complete && calls.length===1 && args)archiveQuotes=args.sent;
                             if(!responseResult.content?.trim()){
                                 if(!complete||typeof args?.reply!=='string'||!args.reply.trim())throw Error('这次没有收到完整回复。');
                                 responseResult.content=args.reply;
@@ -5818,17 +5868,17 @@ const app = createApp({
                             if(!journalForeign(assistantMessage))globalThis.ChantConnection?.completed?.(lifeTicket,latestUserMessage.id,assistantMessage.id,!!(memorySettings.enabled&&memorySettings.classicModel));
                         }catch{}
                     }
-                    if(saved && archiveOffered && sameScope() && !worldDiscussion && !generationFailed && !wasCancelled &&
-                       !requestSignal.aborted && !toolResponse && assistantMessage?.id){
-                        try{await ChantArchive.autoCards(latestUserMessage.id,assistantMessage.id)}
-                        catch{showToast('微信卡片没有存好，请从原消息选段补存。','warning')}
-                    }
-                    if(saved && archiveQuotes && sameScope() && !generationFailed && !wasCancelled && !requestSignal.aborted && !toolResponse && assistantMessage?.id){
-                        try{
-                            if(!await ChantArchive.allowedNow()||!sameScope())throw Error('permission');
-                            await ChantArchive.save(latestUserMessage.id,assistantMessage.id,archiveQuotes)
+                    if(saved && (archiveOffered||resumesArchive) && sameScope() && !worldDiscussion && !recallTurn.reference &&
+                        generationCharacterId===globalThis.ChantLab?.owner() && !generationFailed && !wasCancelled &&
+                        !requestSignal.aborted && assistantMessage?.id){
+                        if(toolResponse){
+                            archiveTurns.set(recallTurn,{owner:generationCharacterId,user:latestUserMessage,reply:assistantMessage.id,
+                                lease:mediaLease,quotes:archiveQuotes,scene:archiveScene});
+                        }else{
+                            archiveTurns.delete(recallTurn);
+                            try{await ChantArchive.capture(latestUserMessage.id,assistantMessage.id,archiveQuotes,archiveScene,mediaLease)}
+                            catch{showToast('部分微信还没核对好，点这轮消息的「补存微信」查看。','warning')}
                         }
-                        catch{showToast('微信选段没有存好，可以在对应的 Chant 聊天里补存原文。','warning')}
                     }
                 }
                 if (!proactive) recordProactiveInteraction();
@@ -7518,12 +7568,25 @@ const app = createApp({
             }
         }
         const journalForeign = m => m?.worldDiscussion || CoupleCalendarChat.offWorld(parseCot(String(m?.content || '')).main,storyBranches.value);
+        // Share one in-flight projection read. Edit/commit guards always read a fresh snapshot.
+        let archiveRead;
         if(globalThis.ChantLab?.enabled)ChantArchive.bind(async (ids,committed,focus)=>{
             const ready=()=>startupChatReady.value && currentCharacter.value?.uuid===ChantLab.owner() &&
                 activeStoryBranchId.value===STORY_BRANCH_MAIN_ID && !storyBranchSwitching.value &&
                 !localStorage.getItem('rp_hub_full_backup_pending_v1');
             if(!committed&&!ready())return [];
-            const saved=committed||await getScopedStoredValue('chat',ChantLab.owner());
+            const owner=ChantLab.owner();
+            let saved=committed;
+            if(!saved&&focus==='projection'){
+                if(archiveRead?.owner!==owner){
+                    const task=getScopedStoredValue('chat',owner).finally(()=>{if(archiveRead?.task===task)archiveRead=null});
+                    archiveRead={owner,task};
+                }
+                saved=await archiveRead.task;
+                if(owner!==ChantLab.owner())return [];
+                focus=null;
+            }
+            if(!saved)saved=await getScopedStoredValue('chat',owner);
             if((!committed&&!ready())||!Array.isArray(saved))return [];
             if(focus!=null){
                 const i=saved.findIndex(m=>m.id===focus);
@@ -7538,7 +7601,7 @@ const app = createApp({
             return saved.map((m,i)=>{
                 const sourceId=m?.role==='user'?m.id:saved[i-1]?.id;
                 if(ids&&!ids.has(sourceId)&&!ids.has(String(sourceId)))return null;
-                if(!m?.id||!['user','assistant'].includes(m.role)||m.proactive||m.responseError||m.worldRecallSources?.length||
+                if(!m?.id||m.chantSource||m.source==='chant'||!['user','assistant'].includes(m.role)||m.proactive||m.responseError||m.worldRecallSources?.length||
                     m.deleted||m.hidden||m.noSync||m.secret||m.sensitive||m.private||m.isPrivate||m.confidential||journalForeign(m)||
                     [m.world,m.storyBranchId,m.branchId].some(w=>w&&w!=='main')||
                     [m.owner,m.storyScopeId,m.characterId].some(owner=>owner&&owner!==ChantLab.owner()))return null;
@@ -9738,6 +9801,77 @@ const app = createApp({
             cardUtils.normalizeWorldInfoEntry(entry, { systemNames: systemWorldInfoNames })
         );
 
+        function decodeBook(file) {
+            // File is a Blob, so the worker receives a handle, not a second JSON string.
+            const task=async function(e){
+                try{
+                    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await e.data.arrayBuffer()));
+                    const items=Array.isArray(data)?data:data?.entries;
+                    if(!items||typeof items!=='object')throw Error();
+                    postMessage(Array.isArray(items)?items:Object.values(items));
+                }catch{postMessage(null)}
+            };
+            return new Promise((ok,no)=>{
+                const url=URL.createObjectURL(new Blob(['onmessage='+task.toString()],{type:'text/javascript'}));
+                let w;
+                const stop=()=>{w?.terminate();URL.revokeObjectURL(url)};
+                try{
+                    w=new Worker(url);
+                    w.onmessage=e=>{stop();ok(e.data)};
+                    w.onerror=()=>{stop();no(Error('read'))};
+                    w.postMessage(file);
+                }catch{stop();file.text().then(JSON.parse).then(v=>ok(Array.isArray(v)?v:Object.values(v?.entries||{})),no)}
+            });
+        }
+        async function importWorldInfo(e){
+            const input=e.target,file=input.files?.[0];input.value='';
+            if(!file||importingBook.value)return;
+            const who=currentCharacter.value,rev=bookRevision;
+            const ready=()=>_initComplete&&rev===bookRevision&&currentCharacter.value===who&&currentView.value==='worldinfo'&&
+                !RPHubStorage.writesArePaused()&&!localStorage.getItem('rp_hub_full_backup_pending_v1');
+            importingBook.value=true;
+            let reason='文件没读完整，请选择原来的世界书 JSON。';
+            try{
+                const src=await decodeBook(file);
+                if(!Array.isArray(src)||!src.length)throw Error();
+                const all=worldInfo.value.map(v=>unwrapForStorage(v)),names=new Map(),seen=new Map();
+                // Names are local to a scope. Repeated names in one book retain their ordinal.
+                const key=v=>JSON.stringify([v.scope,v.comment.trim()||[v.keys,v.content]]);
+                function index(v,i){const k=key(v);if(!names.has(k))names.set(k,[]);names.get(k).push(i)}
+                all.forEach(index);
+                for(let i=0;i<src.length;i++){
+                    if(i%80===0)await new Promise(ok=>setTimeout(ok,0));
+                    const item=src[i];
+                    if(!item||typeof item.content!=='string'||Array.isArray(item)||item.extensions&&typeof item.extensions!=='object')throw Error();
+                    const v=normalizeWorldInfoEntry(item);
+                    if(typeof v.comment!=='string'||typeof v.content!=='string'||v.keys.some(k=>typeof k!=='string'))throw Error();
+                    if(!who&&v.scope!=='global')throw Error();
+                    const k=key(v),at=seen.get(k)||0,j=names.get(k)?.[at];seen.set(k,at+1);
+                    if(j==null)all.push(v);else all[j]={...v,enabled:all[j].enabled};
+                }
+                reason='页面或条目有变化，请回到原来的世界书重新导入。';
+                if(!ready())throw Error();
+                const globals=all.filter(v=>v.scope==='global'),bound=all.filter(v=>v.scope!=='global');
+                const merged=[...globals,...bound], chars=unwrapForStorage(characters.value).slice();
+                if(who)chars[currentCharacterIndex.value]={...chars[currentCharacterIndex.value],worldInfo:bound};
+                reason='世界书没有保存。请检查可用空间，稍后再导入。';
+                await new Promise((ok,no)=>{
+                    const tx=getMainDb().transaction('store','readwrite'),st=tx.objectStore('store');
+                    tx.oncomplete=ok;tx.onabort=()=>no(tx.error);
+                    try{
+                        st.put(merged,'rp_hub_worldinfo');st.put(globals,'rp_hub_global_worldinfo');
+                        if(who)st.put(chars,'rp_hub_characters');
+                    }catch(error){tx.abort();no(error)}
+                });
+                installingBook=true;
+                globalWorldInfo.value=globals;if(who)who.worldInfo=bound;
+                if(who===currentCharacter.value){worldInfo.value=merged;bookPage.value=1}
+                await nextTick();
+                showToast('世界书已更新，原有条目的开关已保留。','success');
+            }catch{showToast(reason,'error')}
+            finally{installingBook=false;importingBook.value=false}
+        }
+
         const toWorldInfoExportEntry = (entry) => {
             const normalized = normalizeWorldInfoEntry(entry);
             return cardUtils.toWorldInfoExportEntry(normalized);
@@ -9763,7 +9897,7 @@ const app = createApp({
 
         const syncWorldInfoToCurrentCharacter = () => {
             const char = characters.value[currentCharacterIndex.value];
-            if (char) char.worldInfo = JSON.parse(JSON.stringify(worldInfo.value));
+            if (char) char.worldInfo = worldInfo.value.filter(e=>e.scope!=='global').map(normalizeWorldInfoEntry);
         };
 
         const parseWorldInfoKeysText = cardUtils.parseWorldInfoKeysText;
@@ -10690,7 +10824,7 @@ const app = createApp({
         const classicMemoryPageCount = computed(() => Math.max(1, Math.ceil(classicMemories.value.length / LIST_PAGE_SIZE)));
         watch(classicMemoryPageCount, pageCount => { classicMemoryPage.value = Math.min(classicMemoryPage.value, pageCount); });
         watch(() => currentCharacter.value?.uuid, () => { classicMemoryPage.value = 1; });
-        const displayedClassicMemories = computed(() => {
+        const memoryRows = computed(() => {
             const messagesById = new Map(
                 chatHistory.value.filter(message => message?.id).map(message => [message.id, message])
             );
@@ -10732,6 +10866,9 @@ const app = createApp({
                         : displayTurnStart;
                     return {
                         ...memory,
+                        locatableTurns:liveTurns.length?liveTurns:(isSecondaryClassicMemory(memory)?
+                            sourceMemories.filter(m=>!m.chantSource).map(m=>Number(m.turn)).filter(n=>n>0):
+                            [Number(memory.turn)].filter(n=>n>0)),
                         displayTurn: displayTurnEnd,
                         displayTurnStart,
                         displayTurnEnd,
@@ -10742,9 +10879,36 @@ const app = createApp({
                     };
                 })
                 .sort((a, b) => (b.displayTurnEnd || 0) - (a.displayTurnEnd || 0));
-            const start = (classicMemoryPage.value - 1) * LIST_PAGE_SIZE;
-            return sortedMemories.slice(start, start + LIST_PAGE_SIZE);
+            return sortedMemories;
         });
+        const displayedClassicMemories=computed(()=>memoryRows.value.slice((classicMemoryPage.value-1)*LIST_PAGE_SIZE,classicMemoryPage.value*LIST_PAGE_SIZE));
+        const findNumber=ref(''),findMode=ref('page'),findHint=ref(''),matchedId=ref(null);
+        function memoryTop(){
+            const node=document.querySelector('.memory-browse');
+            if(!node)return;
+            let container=node.parentElement;
+            while(container&&!/(auto|scroll)/.test(getComputedStyle(container).overflowY))container=container.parentElement;
+            if(container)container.scrollTop=0;else window.scrollTo(0,0);
+        }
+        function turnPage(page,id=null){
+            classicMemoryPage.value=page;matchedId.value=id;findHint.value='';
+            nextTick(()=>document.querySelector(id==null?'.memory-browse':'.memory-item[data-match]')?.scrollIntoView({block:'start'}));
+        }
+        function seekMemory(){
+            const raw=String(findNumber.value).trim(),n=Number(raw);
+            if(!/^[0-9]+$/.test(raw)||!Number.isSafeInteger(n)||n<1){findHint.value='请输入大于零的整数。';return}
+            if(findMode.value==='page'){
+                if(n>classicMemoryPageCount.value){findHint.value='一共 '+classicMemoryPageCount.value+' 页，请换个页码。';return}
+                return turnPage(n);
+            }
+            const i=memoryRows.value.findIndex(m=>{
+                if(m.chantSource)return false;
+                if(m.locatableTurns.length)return m.locatableTurns.includes(n);
+                return Number.isFinite(Number(m.turnStart))&&n>=m.displayTurnStart&&n<=m.displayTurnEnd;
+            });
+            if(i<0){findHint.value='没有找到这一轮的记忆。';return}
+            turnPage(1+Math.floor(i/LIST_PAGE_SIZE),memoryRows.value[i].id);
+        }
         const memoryStats = computed(() => ({ activeTotal: classicMemories.value.length }));
 
         // 点正文里的记忆引用，查看 AI 当时依据的总结记忆；按编号在当前分支的记忆（含已合并的原始总结）里查找。
@@ -11273,7 +11437,7 @@ const app = createApp({
             // Memory System Exports
             reviewState, showRepair, closeRepair, repairAction,
             dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, openOldStats, closeOldStats, copyOldStats,
-            classicMemoryPage, classicMemoryPageCount, memorySettings, retryingClassicMemoryId, retryClassicMemory,
+            classicMemoryPage, classicMemoryPageCount, findNumber,findMode,findHint,matchedId,turnPage,seekMemory,memoryTop, memorySettings, retryingClassicMemoryId, retryClassicMemory,
             isActiveBatchExtracting: isClassicBatchExtracting,
             showMemoryBackfillModal, memoryBackfillProgress,
             startBatchMemoryExtraction, abortBatchExtraction: abortClassicBatchExtraction,
@@ -11461,22 +11625,7 @@ const app = createApp({
             },
 
             // World Info Methods
-            importWorldInfo: (event) => readJsonFileInput(event, data => {
-                let entries = [];
-                if (Array.isArray(data)) {
-                    entries = data;
-                } else if (Array.isArray(data?.entries)) {
-                    entries = data.entries;
-                } else if (data?.entries && typeof data.entries === 'object') {
-                    entries = Object.values(data.entries);
-                }
-                if (entries.length > 0) {
-                    const normalizedEntries = entries.map(normalizeWorldInfoEntry);
-                    worldInfo.value = [...worldInfo.value, ...normalizedEntries];
-                    syncWorldInfoToCurrentCharacter();
-                    showToast('世界书导入成功', 'success');
-                }
-            }, () => showToast('导入失败: 格式错误', 'error')),
+            importWorldInfo,importingBook,bookPage,bookPages,bookRows,bookStart,showBookPage,
             createWorldInfo: () => {
                 editingWorldInfo.id = undefined;
                 editingWorldInfo.data = {

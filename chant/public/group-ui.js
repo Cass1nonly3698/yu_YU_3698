@@ -33,8 +33,8 @@ const GroupChat=(()=>{
       return (stamp?'<p class="time">'+esc(stamp)+'</p>':'')+'<div class="line'+(r.speaker==='self'?' mine':'')+'">'+
         '<button class="member-face" data-person="'+esc(r.speaker)+'" aria-label="'+esc(who)+'的资料">'+portrait(r.speaker)+'</button>'+
         '<div class="group-message"><div class="speaker">'+esc(who)+(r.via?' · '+esc(display(r.via))+'代发':'')+'</div>'+
-        (r.image?'<button class="group-photo" data-group-photo="'+esc(r.id)+'"><img src="'+Moments.imageURL(r.image)+'" alt="群聊图片"></button>':'')+
-        (r.text?'<p class="bubble">'+renderFaces(r.text)+'</p>':'')+'</div></div>';
+        (r.asset?bubbleContent({source:true,kind:'sticker',payload:{id:r.asset,text:r.text}}):r.kind==='voice'?bubbleContent({kind:'voice',payload:{text:r.text}}):r.image?'<button class="group-photo" data-group-photo="'+esc(r.id)+'"><img src="'+Moments.imageURL(r.image)+'" alt="群聊图片"></button>':'')+
+        (!r.asset&&r.kind!=='voice'&&r.text?'<p class="bubble">'+renderFaces(r.text)+'</p>':'')+'</div></div>';
     }).join('')+'</div>';
   }
   function info(group){

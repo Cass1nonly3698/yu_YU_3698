@@ -3,7 +3,7 @@ window.ChantPicker=(()=>{
  const A=window.ChantArchive,G=window.ChantGroups;
  const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
  let dialog;
- const can=msg=>ChantLab.enabled&&ChantLab.owner()&&msg?.id&&['user','assistant'].includes(msg.role)&&!msg.responseError&&!msg.proactive&&!msg.worldDiscussion;
+ const can=msg=>ChantLab.enabled&&ChantLab.owner()&&msg?.id&&['user','assistant'].includes(msg.role)&&!msg.responseError&&!msg.proactive&&!msg.worldDiscussion&&!msg.chantSource;
  const directory=async()=>{
    if(!G.names.family)await ChantConnection.session();
    return A.directory();
@@ -29,21 +29,43 @@ window.ChantPicker=(()=>{
        '<label>补存到<select id="dest">'+opt('private','和'+name('qi')+'的私聊')+Object.keys(G.names).map(k=>opt(k,G.names[k])).join('')+'</select></label>'+
        '<div id="selection"></div><details id="manual"><summary>从原文选一段</summary><label>原消息<select id="side">'+opt('user',name('self'))+opt('assistant',name('qi'))+'</select></label>'+
        '<label id="speakerRow">群里是谁说的<select id="speaker"></select></label><label id="viaRow">由谁代发<select id="via">'+opt('','请选择')+opt('self',name('self'))+opt('qi',name('qi'))+'</select></label>'+
-       '<label>长按选取原话<textarea id="raw" readonly rows="6"></textarea></label><label id="photos">原图<select id="photo"></select></label>'+
+       '<label>长按选取原话<textarea id="raw" readonly rows="6"></textarea></label><label id="photos">原图<select id="photo"></select><img id="thumb" alt="所选原图" hidden style="width:min(144px,100%);height:auto"></label>'+
+       '<div id="favorite" hidden><input maxlength="40" id="meaning" placeholder="表情名称或含义" aria-label="表情名称或含义"><button id="collect">收藏为 Chant 表情</button></div>'+
+       '<label>消息形式<select id="kind"></select></label>'+
        '<button id="add">加入待补存</button></details>';
      let pair,quotes=[],selected,extra=[],busy=false,range,revision,token=0;
      const dest=()=>$('dest').value;
      const side=()=>$('side').value;
      const source=()=>side()==='user'?pair.u:pair.a;
+     const kinds=image=>image?opt('image','图片')+opt('sticker','表情'):opt('text','文字')+opt('voice','模拟语音');
+     $('photo').onchange=()=>{
+       const src=source().images[Number($('photo').value)-1];
+       $('thumb').hidden=$('favorite').hidden=!src;
+       $('meaning').value='';
+       if(src)$('thumb').src=src;else $('thumb').removeAttribute('src');
+       $('kind').innerHTML=kinds(!!src);
+     };
+     $('collect').onclick=async()=>{
+       $('collect').disabled=true;
+       try{
+         await ShoreAssets.fromSource(source().images[Number($('photo').value)-1],$('meaning').value);
+         note('已收入我的表情。没有发送，也没有新增使用权限。');
+       }catch(e){note(e.name==='Error'?e.message:'收藏没成功，请检查本机空间后重试。')}
+       finally{$('collect').disabled=false}
+     };
      function update(){
        $('save').disabled=!selected.size||busy;
-       note(selected.size?'已选 '+selected.size+' 条，请确认都是实际发出的微信。':'请选择要补存的微信。');
+       note(A.review(pair.u.id)?'这轮有部分微信需要核对，请从原文选出实际发出的内容。':selected.size?'已选 '+selected.size+' 条，请确认都是实际发出的微信。':'请选择要补存的微信。');
      }
      function preview(){
        const root=$('selection');
        root.innerHTML=quotes.length?'<div class="pick-all"><strong>核对原话</strong><button id="all">全选 / 取消全选</button></div>'+quotes.map((q,i)=>
-         '<label class="pick"><input type="checkbox" data-i="'+i+'" '+(selected.has(i)?'checked':'')+'><span><b>'+esc(name(q.speaker||(q.sender==='user'?'self':'qi')))+'</b> <small>'+esc(q.when||'')+'</small><br>'+esc(q.text)+(q.image?'<img alt="已选原图" src="'+esc((q.sender==='user'?pair.u:pair.a).images[q.image-1])+'">':'')+'</span></label>').join(''):'';
-       root.onchange=e=>{const i=Number(e.target.dataset.i);e.target.checked?selected.add(i):selected.delete(i);update()};
+         '<label class="pick"><input type="checkbox" data-i="'+i+'" '+(selected.has(i)?'checked':'')+'><span><b>'+esc(name(q.speaker||q.privateActor||(q.sender==='user'?'self':'qi')))+'</b> <small>'+esc(q.when||'')+'</small><br>'+'<span style="white-space:pre-wrap">'+esc(q.text)+'</span>'+(q.image?'<img alt="已选原图" src="'+esc((q.sender==='user'?pair.u:pair.a).images[q.image-1])+'">':'')+'</span></label><select aria-label="第 '+(i+1)+' 条的形式" data-medium="'+i+'">'+kinds(q.image)+'</select>').join(''):'';
+       for(const field of root.querySelectorAll('[data-medium]')){
+         const q=quotes[Number(field.dataset.medium)];
+         field.value=q.medium||(q.image?'image':'text');
+       }
+       root.onchange=e=>{if(e.target.hasAttribute('data-medium')){quotes[Number(e.target.dataset.medium)].medium=e.target.value;return}const i=Number(e.target.dataset.i);e.target.checked?selected.add(i):selected.delete(i);update()};
        if($('all'))$('all').onclick=()=>{selected=selected.size===quotes.length?new Set():new Set(quotes.keys());preview()};
        update();
      }
@@ -51,7 +73,9 @@ window.ChantPicker=(()=>{
        $('raw').value=source().content;
        range=null;
        $('photo').innerHTML=opt('','不选图片')+source().images.map((_,i)=>opt(i+1,'第 '+(i+1)+' 张')).join('');
-       $('photos').hidden=dest()==='private'||!source().images.length;
+       $('photos').hidden=!source().images.length;
+       if(source().images.length===1&&!source().content.trim())$('photo').value='1';
+       $('photo').onchange();
        if([...$('speaker').options].some(o=>o.value===(side()==='user'?'self':'qi')))$('speaker').value=side()==='user'?'self':'qi';
        $('speaker').onchange();
      }
@@ -99,8 +123,10 @@ window.ChantPicker=(()=>{
            if(!$('via').value)return note('请选择由谁代发。');
            q.via=$('via').value;
          }
-         if(image)q.image=image;
-       }
+         }
+       if(image)q.image=image;
+       q.medium=$('kind').value;
+       range=null;t.setSelectionRange(0,0);$('photo').value='';$('photo').onchange();
        selected.add(quotes.length);quotes.push(q);
        preview();$('manual').open=false;$('selection').lastChild.scrollIntoView({block:'nearest'});
      };
@@ -113,9 +139,9 @@ window.ChantPicker=(()=>{
          await A.save(pair.u.id,pair.a.id,batch,{manual:true,revision});
          const read=await (batch[0].group?A.groupProjection():A.projection());
          if(!batch.every(q=>read.some(r=>r.sourceId===(q.sender==='user'?pair.u:pair.a).id&&
-           r.group===q.group&&r.speaker===q.speaker&&(r.payload?.text??r.text)===q.text&&(!q.image||r.image))))
+           r.group===q.group&&r.speaker===q.speaker&&(!q.medium||(r.kind||(r.image?'image':'text'))===q.medium)&&(r.payload?.text??r.text)===q.text&&(!q.image||r.image))))
            throw Error('还没核实保存结果，请回到聊天查看。');
-         area.textContent='已收进'+$('dest').selectedOptions[0].textContent+'。';
+         A.review(pair.u.id,false);area.textContent='已收进'+$('dest').selectedOptions[0].textContent+'。';
          $('save').hidden=true;$('dismiss').textContent='返回';note('已保存，重复选取的原话只保留一份。');
        }catch(e){
          busy=false;update();note(e.name==='Error'?e.message:'没能确认保存，请检查本机空间后再试。');
