@@ -57,8 +57,8 @@
    if(!parts?.length)return [];
    // Never trust the original full assistant response in a pre-deletion archive.
    if(row.author==='user')return [row];
-   const text=parts.filter(m=>m.kind==='text').sort((a,b)=>Number(a.id.split(':').pop())-Number(b.id.split(':').pop()))
-     .map(m=>m.payload.text).join('\n');
+   const text=parts.filter(m=>m.kind==='text'||m.letter===m.eventId).sort((a,b)=>Number(a.id.split(':').pop())-Number(b.id.split(':').pop()))
+     .map(m=>(m.kind==='voice'?'【模拟语音转文字】':'')+m.payload.text).join('\n');
    return [{...row,text}];
   });
   return validate({v:1,messages:kept,originals:clean,removed:[...removed]});
@@ -143,7 +143,7 @@
      r.onsuccess=()=>{
       const a=r.result;
       if(!a)return;
-      if(a.favorite||a.holds?.length)s.put({...a,used:false});
+      if(a.favorite||a.linked||a.holds?.length)s.put({...a,used:false});
       else s.delete(id);
      };
     }
@@ -152,10 +152,13 @@
    localStorage.removeItem(queue);
   }finally{db.close()}
  }
+ let prunedHere;
  async function reconcile(removed){
   if(!Array.isArray(removed))throw Error('暂时无法核对删除记录，请稍后再试。');
   return navigator.locks.request('chant-removals-v1',async()=>{
-   const ids=[...new Set([...known(),...removed])];
+   const prior=known(),ids=[...new Set([...prior,...removed])];
+   if(ids.length===prior.length&&!localStorage.getItem('chant:prune-pending:v1')&&!localStorage.getItem('chant:media-cleanup:v1')&&prunedHere===JSON.stringify(ids))return;
+
    if(!ids.length)return;
    const marks=validate({...empty(),removed:ids});
    clearCaches(ids);
@@ -167,7 +170,7 @@
     if(localStorage.getItem('rp_hub_full_backup_pending_v1'))throw Error('正在恢复备份，请稍后再试。');
     await cleanupMedia(record);
    });
-   localStorage.removeItem('chant:prune-pending:v1');
+   localStorage.removeItem('chant:prune-pending:v1');prunedHere=JSON.stringify(ids);
    return record;
   });
  }

@@ -32,11 +32,16 @@
                 !Array.isArray(entry.spans)||!entry.spans.length) throw Error('群聊来源有误');
             ids.add(entry.user);
             for (const s of entry.spans) {
-                if (!exact(s,['group','speaker','via','sender','start','end','image','timeStart','timeEnd'])||
+                const {kind,asset,action,proof,...base}=s;
+                if (kind!==undefined&&!['voice','sticker','image','text'].includes(kind)||
+                    asset!==undefined&&!/^[a-f0-9]{64}$/.test(asset)||
+                    action!==undefined&&(!offset(action)||action<1||action>16)||
+                    proof!==undefined&&(!Array.isArray(proof)||proof.length!==2||!proof.every(offset)||proof[1]<=proof[0])||
+                    !exact(base,['group','speaker','via','sender','start','end','image','timeStart','timeEnd'])||
                     !Object.hasOwn(names,s.group)||!Object.hasOwn(labels,s.speaker)||
                     (s.speaker==='suisui'?!['self','qi'].includes(s.via):s.via!==null)||
                     !['user','assistant'].includes(s.sender)||!offset(s.start)||!offset(s.end)||s.end<s.start||
-                    !(s.image===null||offset(s.image))||(s.start===s.end&&s.image===null)||
+                    !(s.image===null||offset(s.image))||(s.start===s.end&&s.image===null&&!asset)||
                     !(s.timeStart===null&&s.timeEnd===null||offset(s.timeStart)&&offset(s.timeEnd)&&s.timeEnd>s.timeStart))
                     throw Error('群聊选段有误');
             }

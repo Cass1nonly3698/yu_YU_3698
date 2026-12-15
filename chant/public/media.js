@@ -1,70 +1,19 @@
 'use strict';
-const ChantMedia=(()=>{
- const urls=new Map(), assets=new Map();
- let connection;
- function db(){
-  if(!connection)connection=new Promise((ok,fail)=>{
-   const r=indexedDB.open('chant-media',1);
-   r.onupgradeneeded=()=>r.result.createObjectStore('assets',{keyPath:'id'});
-   r.onsuccess=()=>ok(r.result);r.onerror=()=>{connection=null;fail(r.error)};
-  });
-  return connection;
+const ChantMedia=window.ShoreAssets;
+async function setGrants(asset,patch){
+ const active=patch.allowed&&patch.background;
+ if(active||asset.background){
+   if(!connection)throw Error('请先确认家庭配对。');
+   await connection.api('/chant-api/sticker-option',{id:asset.id,label:patch.label,allow:!!active});
  }
- function remember(a){
-  if(!urls.has(a.id))urls.set(a.id,URL.createObjectURL(a.blob));
-  assets.set(a.id,a);
+ try{
+   const changed=await ChantMedia.change(asset.id,{...patch,...(active?{linked:true}:{}),background:!!active,groups:patch.allowed?patch.groups:[]});
+   if(!changed)throw Error('这张表情已移除。');
+ }catch(e){
+   if(active)await connection.api('/chant-api/sticker-option',{id:asset.id,allow:false});
+   throw e;
  }
- async function load(){
-  const r=(await db()).transaction('assets').objectStore('assets').getAll();
-  const rows=await new Promise((ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error)});
-  const valid=new Set(rows.map(a=>a.id));
-  for(const [id,url] of urls)if(!valid.has(id)){URL.revokeObjectURL(url);assets.delete(id);urls.delete(id)}
-  rows.forEach(remember);
- }
- function update(id,edit){
-  return navigator.locks.request('rp-hub-local-data-v1',{mode:'shared'},()=>{
-   if(localStorage.getItem('rp_hub_full_backup_pending_v1'))throw Error('正在恢复备份，等恢复完成后再试。');
-   return updateLocked(id,edit);
-  });
- }
- async function updateLocked(id,edit){
-  const tx=(await db()).transaction('assets','readwrite'),s=tx.objectStore('assets'),r=s.get(id);
-  let next;
-  r.onsuccess=()=>{next=edit(r.result);if(next)s.put(next);else s.delete(id)};
-  await new Promise((ok,fail)=>{tx.oncomplete=ok;tx.onabort=()=>fail(Error('素材没存好，请检查本机剩余空间。'))});
-  if(next)remember(next);else{assets.delete(id);if(urls.has(id))URL.revokeObjectURL(urls.get(id));urls.delete(id)}
-  return next;
- }
- async function add(file,label,favorite,allowed){
-  if(!file||!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)||file.size>8*1024*1024)throw Error('请选择 8 MB 以内的图片或 GIF。');
-  const url=URL.createObjectURL(file);
-  try{const img=new Image();img.src=url;await img.decode();if(!img.naturalWidth)throw Error()}catch{throw Error('这张图打不开，换一张试试。')}finally{URL.revokeObjectURL(url)}
-  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()));
-  const id=Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
-  return update(id,old=>({...old,id,blob:old?.blob||file,label:favorite?label:(old?.label||label),favorite:!!(favorite||old?.favorite),allowed:favorite?allowed:!!old?.allowed}));
- }
- function change(id,patch){return update(id,old=>old?{...old,...patch}:null)}
- function library(){return [...assets.values()].filter(a=>a.favorite)}
- function catalog(query=''){
-  const score=a=>a.label.split(/[、，,\s]+/u).filter(tag=>tag&&query.includes(tag)).length;
-  return library().filter(a=>a.allowed).sort((a,b)=>score(b)-score(a)).slice(0,16).map(a=>({id:a.id,label:a.label}));
- }
- async function remove(id){await update(id,a=>a&&(a.used||a.holds?.length)?{...a,favorite:false,allowed:false}:null)}
- async function holdOptions(items,rid){
-  await Promise.all(items.filter(i=>!assets.get(i.id)?.used).map(i=>update(i.id,a=>
-    a?{...a,holds:[...new Set([...(a.holds||[]),rid])]}:null)));
- }
- async function settle(rid,selected){
-  const pending=[...assets.values()].filter(a=>a.holds?.includes(rid));
-  await Promise.all(pending.map(item=>update(item.id,a=>{
-    if(!a)return null;
-    const holds=(a.holds||[]).filter(i=>i!==rid),used=a.used||a.id===selected;
-    return a.favorite||holds.length||used?{...a,holds,used}:null;
-  })));
- }
- return {load,add,change,remove,holdOptions,settle,library,catalog,get:id=>assets.get(id),url:id=>urls.get(id)};
-})();
-
+}
 function stickerGrid(manage){
  return ChantMedia.library().map(a=>'<div class="sticker-item"><button data-'+(manage?'manage':'sticker')+'="'+a.id+'"><img alt="" src="'+ChantMedia.url(a.id)+'"><span>'+esc(a.label)+'</span></button></div>').join('');
 }
@@ -78,7 +27,9 @@ function mediaForm(kind,id){
  if(id&&!item){say('本机找不到这张图。');return;}
  dialog.dataset.kind=kind;dialog.dataset.id=id||'';
  const field='<label class="field">表情标签<input id="mediaLabel" maxlength="40" placeholder="例如 开心、抱抱" value="'+esc(item?.label||'')+'"></label>';
- const grant='<label class="field">允许祁煜选用<input id="mediaAllow" type="checkbox" class="slide" '+(item?.allowed?'checked':'')+'></label><p class="caption">回复时只提供表情标签和编号，原图留在本机。</p>';
+ const grant='<label class="field">允许祁煜选用<input id="mediaAllow" type="checkbox" class="slide" '+(item?.allowed?'checked':'')+'></label><p class="caption">主线和私聊可选用。只提供标签和编号，原图留在本机。</p>'+
+ '<label class="field">主动微信也可以用<input id="mediaAuto" type="checkbox" class="slide" '+(item?.background?'checked':'')+'></label><p class="caption">开启后，家庭后台保留这张表情的标签和编号，直到关闭。</p>'+
+ '<details><summary>允许发到哪些群</summary>'+Object.entries(parent.ChantGroups.names).map(([k,n])=>'<label class="field">'+esc(n)+'<input class="slide" role="switch" type="checkbox" data-allow-group="'+k+'" '+(item?.groups?.includes(k)?'checked':'')+'></label>').join('')+'</details>';
  const img=item?'<img class="media-preview" alt="'+esc(item.label)+'" src="'+ChantMedia.url(id)+'">':'';
  const confirm=(label)=>'<button class="primary" id="mediaConfirm">'+label+'</button>';
  if(kind==='view')node.innerHTML=img+'<button id="favoriteImage">'+(item.favorite?'管理这个表情':'收藏为表情')+'</button>';
@@ -105,7 +56,7 @@ async function mediaClick(b){
  if(b.id==='mediaClose'){dialog.close();return true}
  if(b.id==='favoriteImage'){mediaForm('manage',id);return true}
  if(b.id==='removeSticker'){
-  if(confirm('从我的表情里移除？聊天里发过的图会保留。')){await ChantMedia.remove(id);dialog.close();if(view==='stickers')render();say('已移出我的表情')}
+  if(confirm('从我的表情里移除？聊天里发过的图会保留。')){try{const a=ChantMedia.get(id);if(a?.background)await setGrants(a,{label:a.label,allowed:false});await ChantMedia.remove(id)}catch{say('没能关闭后台使用权限，请联网后再试。');return}dialog.close();if(view==='stickers')render();say('已移出我的表情')}
   return true;
  }
  if(b.id!=='mediaConfirm')return true;
@@ -114,8 +65,12 @@ async function mediaClick(b){
   if(kind==='upload'||kind==='manage'){
    const label=el('mediaLabel').value.trim(),allowed=el('mediaAllow').checked;
    if(!label)throw Error('给表情写个标签吧。');
-   if(kind==='upload')await ChantMedia.add(el('mediaFile').files[0],label,true,allowed);
-   else await ChantMedia.change(id,{label,allowed,favorite:true});
+   const groups=[...nodeGroups()].map(b=>b.dataset.allowGroup);
+   function nodeGroups(){return dialog.querySelectorAll('[data-allow-group]:checked')}
+   const background=el('mediaAuto').checked;
+   if(!allowed&&(groups.length||background)&&!id)throw Error('请先开启「允许祁煜选用」。');
+   const asset=id?ChantMedia.get(id):await ChantMedia.add(el('mediaFile').files[0],label,true,false,true);
+   await setGrants(asset,{label,allowed,favorite:true,groups,background});
    dialog.close();if(view==='stickers')render();say('已收进我的表情');
   }else if(kind==='gift'){
    const amount=el('giftAmount').value.trim(),note=el('giftNote').value.trim();

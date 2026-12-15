@@ -23,6 +23,9 @@ self.addEventListener('push', event => {
 });
 // A click may wake an existing home page before its message listener has loaded.
 // The short-lived handoff carries no content or account data, and never enters backups.
+// Replace only our own notification handler. The registration and subscription stay intact.
+self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 const homePage=new URL('index.html',self.registration.scope);
 function homeClient(client){
     if(!client?.url||client.frameType==='nested')return false;
@@ -41,8 +44,18 @@ async function routeStore(mode,value){
         let current;
         req.onsuccess=()=>{
             current=req.result;
-            if(mode==='set'){st.put(value,'latest');return}
-            if(current&&(current.until<Date.now()||mode==='ack'&&current.chantLetter===value)){
+            if(mode==='set'){
+                if(!current||!current.at||current.at<=value.at)st.put(value,'latest');
+                return
+            }
+            if(mode==='window'){
+                if(current?.nonce===value.nonce){
+                    st.put({...current,kind:value.kind,...(value.client?{client:value.client}:{})},'latest');
+                    st.put({v:'15',window:value.kind},'trace');
+                }
+                return
+            }
+            if(current&&(current.until<Date.now()||mode==='ack'&&current.chantLetter===value.id&&(!current.nonce||current.nonce===value.nonce))){
                 st.delete('latest');current=null;
             }
         };
@@ -52,26 +65,38 @@ async function routeStore(mode,value){
 }
 self.addEventListener('message',e=>{
     if(!homeClient(e.source))return;
-    if(e.data?.type==='chant-ready')e.waitUntil(routeStore('read').then(p=>{if(p)e.source.postMessage(p)}).catch(()=>{}));
-    if(e.data?.type==='chant-opened'&&validId(e.data.id))e.waitUntil(routeStore('ack',e.data.id).catch(()=>{}));
+    if(e.data?.type==='chant-ready')e.waitUntil(routeStore('read').then(p=>{if(p&&(!p.client||p.client===e.source.id))e.source.postMessage(p);e.source.postMessage({chantVersion:'15'})}).catch(()=>{}));
+    if(e.data?.type==='chant-opened'&&validId(e.data.id))e.waitUntil(routeStore('ack',e.data).catch(()=>{}));
 });
 self.addEventListener('notificationclick', event => {
     event.waitUntil((async () => {
-        if(validId(event.notification.data?.chant)){
+        const idFromTag=/^chant-([a-f0-9-]{36})$/i.exec(event.notification.tag||'')?.[1];
+        const intent=event.notification.data?.chant||idFromTag;
+        if(validId(intent)){
             const url=new URL('index.html',self.registration.scope);
-            url.searchParams.set('chant',event.notification.data.chant);
+            const packet={chantLetter:intent,at:Date.now(),until:Date.now()+120000,nonce:crypto.randomUUID()};
+            url.searchParams.set('chant',intent);
+            url.searchParams.set('handoff',packet.nonce);
+            url.searchParams.set('until',packet.until);
             event.notification.close();
-            const packet={chantLetter:event.notification.data.chant,until:Date.now()+120000};
-            await routeStore('set',packet).catch(()=>{});
+            // Start focus/openWindow in the click task, without waiting on IndexedDB.
+            const stored=routeStore('set',packet).catch(()=>{});
             const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
             const screen=clients.filter(homeClient).sort((a,b)=>Number(b.focused)-Number(a.focused))[0];
-            if(screen){
-                screen.postMessage(packet);
-                await screen.focus().catch(()=>{});
-            }else{
-                const opened=await self.clients.openWindow(url.href);
-                if(homeClient(opened))opened.postMessage(packet);
+            let landed, kind=screen?'warm':'cold';
+            try{
+                if(screen){screen.postMessage(packet);landed=await screen.focus()||screen}
+                else landed=await self.clients.openWindow(url.href);
+            }catch{kind='focus-failed'}
+            await stored;
+            if(landed&&!homeClient(landed)&&landed.url===new URL('push-test.html',homePage).href){
+                kind='start-url';
+                landed=await landed.navigate(url.href).catch(()=>null);
             }
+            const client=homeClient(landed)?landed.id:null;
+            await routeStore('window',{nonce:packet.nonce,kind,client}).catch(()=>{});
+            const last=await routeStore('read').catch(()=>packet);
+            if(last?.nonce===packet.nonce&&homeClient(landed))landed.postMessage?.({...packet,kind});
             return;
         }
         const id = validId(event.notification.data?.id) ? event.notification.data.id : '';

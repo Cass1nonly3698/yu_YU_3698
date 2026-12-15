@@ -64,7 +64,12 @@ window.ChantConnection=(()=>{
     return v;
   }
   const owner=()=>state?.owner||localStorage.getItem(name+':owner');
-  async function session(signal){
+  let verifying,entering;
+  function session(signal){
+    if(signal)return verifySession(signal);
+    return verifying||=verifySession().finally(()=>{verifying=null});
+  }
+  async function verifySession(signal){
     const current=await api('/chant-family/session',undefined,signal);
     if(state.family!==current.family||state.remoteOwner!==current.owner)throw Error('这台设备的家庭资料不匹配。');
     calendarAccess=!!current.grants?.some(g=>g.kind==='calendar' && g.actor==='qi' && g.fields?.includes('date'));
@@ -78,7 +83,12 @@ window.ChantConnection=(()=>{
   async function ensure(noPrompt=false){
     await load();
     if(state.token&&!state.invalid){
-      try{const s=await session();await reconcile();return s}catch(e){if(!state.invalid)throw e}
+      try{
+        return await (entering||=Promise.all([session(),api('/chant-api/removed')]).then(async ([s,r])=>{
+          await window.ChantHistory.reconcile(r.removed);
+          return s;
+        }).finally(()=>{entering=null}));
+      }catch(e){if(!state.invalid)throw e}
     }
     if(noPrompt)return null;
     const code=prompt('请确认当前是祁煜的主线，再输入家庭配对码。换手机时请用换机码。')?.trim();
