@@ -4098,6 +4098,7 @@ const app = createApp({
                 clearPendingChatImages();
                 clearPendingCardInteraction();
                 abortConversationBackgroundWork();
+                resetWorldSession();
                 resetChatRenderWindow();
                 chatHistory.value = [];
                 if (currentCharacter.value && currentCharacter.value.first_mes) {
@@ -4206,6 +4207,7 @@ const app = createApp({
                 if(globalThis.ChantLab?.enabled && ChantLab.owner()===currentCharacter.value?.uuid && activeStoryBranchId.value==='main')
                     ChantArchive.beforeEdit(chatHistory.value,index);
                 msg.content = finalContent;
+                invalidateWorldEdit(msg);
                 delete msg.styleFilterHits;
                 openStyleFilterMessageKey.value = '';
                 clearMessageEditState(msg);
@@ -4545,6 +4547,7 @@ const app = createApp({
                 if (affectedTurn) {
                     await removeClassicMemoriesForConversationTurn(snapshot, affectedTurn);
                 }
+                resetWorldSession();
                 chatHistory.value = nextHistory;
                 restoreSecondaryClassicMemoriesForTurnCount(
                     buildConversationTurnSnapshot(nextHistory, { includeSystem: false }).turns.length
@@ -4703,16 +4706,38 @@ const app = createApp({
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
-        const loadWorldRecall = () => import('./world-recall.js?v=6');
+        const loadWorldRecall = () => import('./world-recall.js?v=7');
         const referenceChoice=ref(null), referenceOptions=ref([]), referenceMode=ref('once'), referenceId=ref(''), referenceOpen=ref(false), referenceHint=ref('');
         const canReference=computed(()=>activeStoryBranchId.value==='main' && memorySettings.enabled && memorySettings.worldRecall===true && !!currentCharacter.value);
-        const turnReferences=new WeakMap();
+        // A stored citation can be opened again, but is never a standing request.
+        let turnReferences=new WeakMap(), followParents=new WeakMap(), groundedReply=null, usedChoice=null;
+        function resetWorldSession(){
+            groundedReply=null;
+            usedChoice=null;
+            turnReferences=new WeakMap();
+            followParents=new WeakMap();
+            referenceChoice.value=null;
+        }
+        function invalidateWorldEdit(message) {
+            resetWorldSession();
+            if(message.worldDiscussion || message.worldRecallSources?.length)message.discussionEdited=true;
+            delete message.discussionOrigin;
+            delete message.worldRecallReceiptVersion;
+            delete message.worldRecallSources;
+            delete message.worldRecallSourceGroups;
+            // An existing assistant response can still contain the old story.
+            // Do not reclassify that response as ordinary solely on a user edit.
+            if(message.role==='user') {
+                if(window.RPHubDialogueMemory.classify(message.content).reported)message.worldDiscussion=true;
+                else delete message.worldDiscussion;
+            }
+        }
         // Only this generation and its existing continuations share this lease.
         // Keep it outside prompts, chat history and backup serialization.
         const archiveTurns=new WeakMap();
         let pickerVersion=0;
-        function clearReference(){referenceChoice.value=null;}
-        watch([()=>currentCharacter.value?.uuid,()=>memorySettings.enabled,()=>memorySettings.worldRecall],clearReference,{flush:'sync'});
+        function clearReference(){resetWorldSession();}
+        watch([()=>currentCharacter.value?.uuid,activeStoryBranchId,()=>memorySettings.enabled,()=>memorySettings.worldRecall],clearReference,{flush:'sync'});
         watch(canReference,()=>{pickerVersion++;referenceOpen.value=false;},{flush:'sync'});
         async function openReferences(){
             if(!canReference.value || isConversationBusy.value)return;
@@ -4738,11 +4763,9 @@ const app = createApp({
         const worldDiscussionNote = '主线对话曾提及独立平行世界，剧情细节须按需核验原世界。';
         const localWorldDiscussionText = message => {
             if (!message?.worldDiscussion) return message?.content || '';
-            if (message.role !== 'user') return worldDiscussionNote;
-            // Retain an explicitly separate mainline statement as the user's words, never as a verified event.
-            const local = String(message.content || '').split(/[。！？；;\n]/u)
-                .map(s => s.trim()).filter(s => /^(?:另外[，,]?)?(?:回到主线|主线(?:里|中|这边)?[，,:：]|现实(?:里|中|这边)[，,:：]?)/u.test(s));
-            return [worldDiscussionNote,...local.map(s => '用户在主线说：'+s)].join('\n');
+            const words=window.RPHubDialogueMemory.mainlineWords(message.content);
+            if(!words)return worldDiscussionNote;
+            return '【主线对话原话 · 只保留当下的交流，转述不代表亲历】\n'+words;
         };
         const localMessage = message => !message?.worldDiscussion ? message : {
             role:message.role, id:message.id, name:message.name, proactive:message.proactive,
@@ -4774,15 +4797,30 @@ const app = createApp({
                     requestBranch !== STORY_BRANCH_MAIN_ID || !sameScope()) return false;
                 try { return !localStorage.getItem('rp_hub_full_backup_pending_v1'); } catch { return false; }
             };
+            const mainInput=!proactive && requestBranch===STORY_BRANCH_MAIN_ID;
+            const scope=window.RPHubDialogueMemory.classify(mainInput ? userQuery : '');
+            if(mainInput && !activeToolDepth){
+                dismissWorldRecallNotice();
+                if(scope.exit || (scope.independent && !scope.explicit && usedChoice && usedChoice===referenceChoice.value))resetWorldSession();
+            }
+            const previous=chatHistory.value[latestUserIndex-1];
+            // Re-generating an unchanged follow-up may revalidate its own parent;
+            // it cannot inherit a later reply or rehydrate a stored conversation.
+            const parent=reuseGeneratingState ? followParents.get(latestUserMessage) : groundedReply;
+            const linked=mainInput && !activeToolDepth && previous && previous===parent
+                && !previous.responseError && previous.worldDiscussion && previous.role==='assistant';
+            const previousRefs=linked ? previous.worldRecallSourceGroups?.at(-1)?.sources || previous.worldRecallSources || [] : [];
+            if(mainInput && !activeToolDepth)groundedReply=null;
             // This state belongs to one user action, including its native-tool continuations.
             // The assistant bubble records only evidence for visible output.
             const recallTurn = options.recallTurn || { owner:generationCharacterId, branch:requestBranch, user:latestUserMessage,
-                reference:allowWorldRecall() ? (referenceChoice.value || turnReferences.get(latestUserMessage)) : null,
+                reference:allowWorldRecall() ? (referenceChoice.value || (reuseGeneratingState && turnReferences.get(latestUserMessage)) || null) : null,
                 enabled:allowWorldRecall(), picks:[], assessment:{status:'not_found'}, grepIds:new Set() };
             if(recallTurn.discussion && (recallTurn.owner!==generationCharacterId || recallTurn.branch!==requestBranch
                 || recallTurn.user!==latestUserMessage))return;
             let calendarTurn;
-            let worldApi, liveWorldPicks = [], worldDiscussion = !!(recallTurn.discussion || recallTurn.reference);
+            // Narrating a dream needs attribution, not access to another world.
+            let worldApi, liveWorldPicks = [], worldDiscussion = !!(recallTurn.discussion || recallTurn.reference || scope.reported);
             let measurement, pendingReceipt, capacity, stopRecallGuard, assemblyStart = performance.now();
             const allowFurtherTools = !recallTurn.finishAfterGrep && activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE;
             let requestTools = !proactive && allowFurtherTools ? getEnabledActiveTools() : [];
@@ -5091,17 +5129,13 @@ const app = createApp({
                     const cleanSourceContent = (source) => {
                         // Remove internal thinking/COT from history before sending, then restore only the retained recent blocks.
                         const attributedHistory = source.worldDiscussion && (source !== latestUserMessage || proactive);
-                        if (attributedHistory && (!allowWorldRecall() || m._contextFloor <= postprocessedChatHistory.length - memorySettings.summaryKeepFloors)) {
+                        if (attributedHistory) {
                             return localWorldDiscussionText(source);
                         }
                         const parsedData = parseCot(source.content || '');
                         let content = stripUiTemplateContextInjection(parsedData.main);
                         if (!settings.uiTemplateEnabled || !settings.uiTemplateMainModelAnalysis) content = stripUiTemplateUpdateBlock(content);
                         content = stripMemoryCitations(stripDisabledImageGenContext(stripNextResponsePrompt(content)));
-                        if (attributedHistory) {
-                            const body = stripUiTemplateUpdateBlock(content).trim();
-                            return body ? '【主线对话原话 · 本轮曾谈及或引用番外；转述不代表亲历，按双方实际说法理解】\n' + body : '';
-                        }
                         const recentThinking = source.role === 'assistant' ? recentThinkingByMessage.get(source) : '';
                         if (recentThinking) content = `${wrapAnalysis(retainedThinkingTag, recentThinking)}${content}`;
                         if (source === openingSourceMessage && openingThinking) content = `${openingThinking}${content}`;
@@ -5242,10 +5276,18 @@ const app = createApp({
             });
 
             const tagWorldDiscussion = message => {
-                if (!worldDiscussion || !sameScope()) return;
+                if (!sameScope()) return;
+                if(mainInput && reuseGeneratingState && !activeToolDepth && latestUserMessage)
+                    delete latestUserMessage.discussionEdited;
+                if(!worldDiscussion) {
+                    if(mainInput && reuseGeneratingState && latestUserMessage?.worldDiscussion &&
+                        !chatHistory.value.slice(latestUserIndex+1).some(m=>m.worldDiscussion))delete latestUserMessage.worldDiscussion;
+                    return;
+                }
                 message.worldDiscussion = true;
+                if(!continuingAssistantMessage && mainInput && (recallTurn.origin || scope.dream))
+                    message.discussionOrigin=recallTurn.origin || 'report';
                 if (latestUserMessage) latestUserMessage.worldDiscussion = true;
-
             };
             const ensureAssistantMessage = (content = '', reasoning = '') => {
                 if (assistantMessage) return assistantMessage;
@@ -5324,11 +5366,11 @@ const app = createApp({
                     // Capacity and selection are separate. Pick at most the existing incremental guard;
                     // fit once the input slot, signed protocol history and actual tool list are known.
                     if (!activeToolDepth && worldApi && latestUserMessage) {
-                        const named=worldApi.namesWorld(userQuery,storyBranches.value);
-                        const previous=chatHistory.value[latestUserIndex-1];
-                        const follow=!named && previous?.role==='assistant' && previous.worldDiscussion && worldApi.followup(userQuery);
-                        worldDiscussion=!!recallTurn.reference || worldApi.explicitWorld(userQuery) || named || !!follow ||
-                            (worldApi.intent(userQuery) && /[《「【]/u.test(userQuery));
+                        const liveWorld=previousRefs[0]?.world;
+                        const {named,follow,connected,direct,probe}=worldApi.route(userQuery,storyBranches.value,liveWorld);
+                        recallTurn.origin=recallTurn.reference ? 'manual' : (follow || connected) ? 'follow' : probe ? 'auto' : 'report';
+                        recallTurn.retrieving=!!recallTurn.reference || direct;
+                        worldDiscussion ||= recallTurn.retrieving;
                         try {
                             if(recallTurn.reference){
                                 const choice=recallTurn.reference;
@@ -5336,7 +5378,7 @@ const app = createApp({
                                     selectedWorld:choice.id,namedIntent:true,assessment:recallTurn.assessment,signal:requestSignal,
                                     embedding:existingQueryEmbedding,budget:worldApi.storyBudget(userQuery,true)});
                             } else if(follow) {
-                                const refs=previous.worldRecallSourceGroups?.at(-1)?.sources || previous.worldRecallSources || [];
+                                const refs=previousRefs;
                                 recallTurn.assessment.worldId=refs[0]?.world;
                                 recallTurn.picks=await worldApi.continueRecall(refs,generationCharacterId,requestSignal,
                                     worldApi.storyBudget(userQuery),userQuery);
@@ -5345,7 +5387,7 @@ const app = createApp({
                                     try { await worldApi.resolve(focus,generationCharacterId,requestSignal); }
                                     catch { recallTurn.assessment.status='source_invalid'; }
                                 }
-                            } else if(named || worldApi.intent(userQuery)) {
+                            } else if(probe) {
                                 function* mainlineTexts() {
                                     for(const row of chatHistory.value)if(row && row!==latestUserMessage && !row.worldDiscussion)yield row.content;
                                     for(const item of getSummarySources(classicMemories.value))if(!item.worldDiscussion&&!item.chantSource)yield item.summary;
@@ -5353,7 +5395,7 @@ const app = createApp({
                                 recallTurn.picks=await worldApi.select({owner:generationCharacterId,query:userQuery,namedIntent:named,
                                     budget:worldApi.storyBudget(userQuery,named),assessment:recallTurn.assessment,
                                     embedding:existingQueryEmbedding,signal:requestSignal,localTexts:mainlineTexts(),
-                                    previousTopic:previous?.worldDiscussion && chatHistory.value[latestUserIndex-2]?.role==='user'
+                                    liveWorld, previousTopic:liveWorld && chatHistory.value[latestUserIndex-2]?.role==='user'
                                         ? chatHistory.value[latestUserIndex-2].content : ''});
                             }
                         } catch(error) {
@@ -5361,12 +5403,19 @@ const app = createApp({
                             recallTurn.assessment.status='source_invalid';
                         }
                     }
+                    if(!worldApi && (recallTurn.reference || scope.explicit)){
+                        recallTurn.origin=recallTurn.reference?'manual':'auto';
+                        recallTurn.retrieving=true;
+                    }
                     if(worldApi) {
                         capacity=recallTurn.capacity || await getRecallCapacity(requestModel);
                         recallTurn.capacity=capacity;
                     }
                 }
-                worldDiscussion ||= recallTurn.picks.length>0 || !!(continuationTargetMessage?.worldDiscussion || latestUserMessage?.worldDiscussion && !proactive);
+                // An automatic miss must not change the outgoing request, disable
+                // tools or set a sticky marker. Never reuse a persisted flag as intent.
+                recallTurn.retrieving ||= recallTurn.picks.length>0;
+                worldDiscussion ||= !!(recallTurn.retrieving || continuationTargetMessage?.worldDiscussion);
                 recallTurn.discussion=worldDiscussion;
                 if (worldDiscussion && requestTools.some(isWebActiveTool)) {
                     requestTools = requestTools.filter(tool=>!isWebActiveTool(tool));
@@ -5398,7 +5447,11 @@ const app = createApp({
                 if (!proactive && globalThis.CoupleCalendarChat && globalThis.CoupleCalendar && requestBranch===STORY_BRANCH_MAIN_ID && latestUserMessage?.id && !worldDiscussion && sameScope()) {
                     const previous=chatHistory.value[latestUserIndex-1];
                     const crossWorld=journalForeign;
-                    const calendarEligible=!crossWorld(latestUserMessage) && !(crossWorld(previous) && !/夫妻日历|现实日历|主线成长手札/.test(userQuery));
+                    // Do not borrow an agreement, date or annotation from a narrated
+                    // turn. A new ordinary request may still use its own evidence.
+                    const familyBoundary=crossWorld(previous);
+                    const separate=!familyBoundary || scope.independent;
+                    const calendarEligible=!crossWorld(latestUserMessage) && separate;
                     const stamp=calendarClock().display;
                     const turn={world:requestBranch,owner:generationCharacterId,today:stamp.localMinute.slice(0,10),zone:stamp.zone,
                         source:String(latestUserMessage.id),text:userQuery};
@@ -5407,7 +5460,7 @@ const app = createApp({
                     if(calendarEligible && !mailbox){
                         try {
                             const data=await CoupleCalendar.read(getMainDb());
-                            const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,String(previous?.content || '').slice(-440));
+                            const info=CoupleCalendarChat.calendarContext(data,generationCharacterId,stamp,userQuery,familyBoundary?'':String(previous?.content || '').slice(-440));
                             const current=()=>ready() && !crossWorld(latestUserMessage) &&
                                 !chatHistory.value.slice(latestUserIndex+1).some(row=>row.role==='user');
                             if(current()){
@@ -5440,11 +5493,11 @@ const app = createApp({
                         } catch (_) { /* A failed local read must not interrupt an ordinary reply. */ }
                     }
                     if(globalThis.FryChat && allowFurtherTools && !forcedOther && ready() &&
-                        !journalForeign(latestUserMessage) && !journalForeign(previous)){
+                        !journalForeign(latestUserMessage) && separate){
                         const journalDates=FryChat.dateContext(chatHistory.value,latestUserIndex,journalForeign,messages);
                         const previousText=previous?.content;
                         const current=()=>ready() && chatHistory.value[latestUserIndex-1]===previous && previous?.content===previousText &&
-                            !chatHistory.value.slice(latestUserIndex+1).some(m=>m.role==='user') && !journalForeign(latestUserMessage) && !journalForeign(previous);
+                            !chatHistory.value.slice(latestUserIndex+1).some(m=>m.role==='user') && !journalForeign(latestUserMessage) && separate;
                         const journal={...turn,journalDates,current};
                         calendarTurn={...calendarTurn,journal};
                         const tools=FryChat.toolsFor(userQuery,journalDates).filter(t=>!recallTurn.journalWriteFinished || t.callName!=='fry_journal_write');
@@ -5535,7 +5588,6 @@ const app = createApp({
                 const mapRequestMessages = (outgoing, attempt) => {
                     attemptRealTime = null;
                     if (requestSignal.aborted) return outgoing;
-                    if (worldDiscussion && sameScope() && latestUserMessage) latestUserMessage.worldDiscussion=true;
                     const withoutMailboxClock = now => {
                         if (!mailbox || !Number.isFinite(proactive.lastInteraction)) return outgoing;
                         const copy = outgoing.slice();
@@ -5560,7 +5612,7 @@ const app = createApp({
                         return outgoing;
                     }
                 };
-                if (worldDiscussion && recallTurn.enabled) {
+                if (recallTurn.retrieving && recallTurn.enabled) {
                     const controller=abortController.value;
                     stopRecallGuard=watch([()=>memorySettings.enabled,()=>memorySettings.worldRecall,()=>currentCharacter.value?.uuid,
                         activeStoryBranchId,()=>settings.model,()=>settings.apiUrl,()=>settings.apiKey],()=>{
@@ -5579,7 +5631,7 @@ const app = createApp({
                             const environment=outdoorService.context();
                             if(environment) timed=withWorldInstruction(timed,'<rphub_outdoor_weather>'+environment+'</rphub_outdoor_weather>');
                         }
-                        if(!worldDiscussion || !recallTurn.enabled) {
+                        if(!recallTurn.retrieving || !recallTurn.enabled) {
                             if(capacity?.current())measurement=capacity.measure(timed,tools);
                             return timed;
                         }
@@ -5630,12 +5682,16 @@ const app = createApp({
                         return result.messages;
                     },
                     mailbox: mailbox ? { http: status => RPHubMailbox.trace('http', proactive.messageId, status) } : undefined,
-                    onDispatch: mailbox ? proactive.markDispatched : !worldDiscussion || !recallTurn.enabled ? undefined : () => {
+                    onDispatch: mailbox ? proactive.markDispatched : !recallTurn.retrieving || !recallTurn.enabled ? undefined : () => {
                         if(!pendingReceipt)return;
                         if(!allowWorldRecall() || !capacity?.current())throw createAbortReason();
+                        if(recallTurn.origin==='follow' && linked)followParents.set(latestUserMessage,previous);
                         if(recallTurn.reference){
                             if(recallTurn.reference.mode==='once')turnReferences.set(latestUserMessage,recallTurn.reference);
-                            if(referenceChoice.value===recallTurn.reference && referenceChoice.value.mode==='once')clearReference();
+                            if(referenceChoice.value===recallTurn.reference){
+                                if(referenceChoice.value.mode==='once')referenceChoice.value=null;
+                                else usedChoice=referenceChoice.value;
+                            }
                         }
                         pendingReceipt.sent=true;
                         recordWorldReceipt(pendingReceipt);
@@ -5862,6 +5918,9 @@ const app = createApp({
                 } else {
                     collapseActiveNativeReasoning();
                     const saved=await saveChatHistoryNow(generationScope, generationHistory);
+                    if(saved && mainInput && sameScope() && !generationFailed && !wasCancelled && !toolResponse &&
+                       !requestSignal.aborted && allowWorldRecall() && assistantMessage?.worldRecallSources?.length &&
+                       assistantMessage===chatHistory.value.at(-1) && !scope.exit)groundedReply=assistantMessage;
                     if(saved && lifeTicket && !worldDiscussion && sameScope() && !generationFailed && !wasCancelled &&
                        !requestSignal.aborted && !toolResponse && !archiveQuotes?.length && assistantMessage?.id){
                         try{
@@ -6309,11 +6368,13 @@ const app = createApp({
                 if (rows.some(row => row.worldDiscussion)) {
                     // Even the unmarked half of a mixed turn can recount the other world's plot.
                     const inMain = activeStoryBranchId.value === STORY_BRANCH_MAIN_ID;
-                    const dialogue = rows.map(row => ({role:row.role, content:visibleMemoryText(row)}));
+                    const dialogue = rows.map(row => ({role:row.role, worldDiscussion:!!row.worldDiscussion, content:visibleMemoryText(row)}));
                     const localSummary = inMain ? window.RPHubDialogueMemory.turnSummary(dialogue) : worldDiscussionNote;
                     userContent = userRows.length ? '用户在主线参与了本轮对话。' : '';
                     assistantContent = assistantRows.some(row => visibleMemoryText(row).trim()) ? localSummary : '';
+                    const origins=[...new Set(assistantRows.map(row=>row.discussionOrigin).filter(Boolean))];
                     if (isTarget) discussion = {
+                        ...(origins.length===1 ? {discussionOrigin:origins[0]} : {}),
                         worldDiscussion: true, ...(inMain ? {dialogueMemoryVersion:1} : {}), localSummary,
                         worldRecallSources: rows.flatMap(row => row.worldRecallSources || [])
                     };
@@ -6371,7 +6432,9 @@ const app = createApp({
                 content: BUILTIN_PROMPTS.buildClassicSummarySystemPrompt({
                     userName: user.name,
                     characterName: currentCharacter.value?.name
-                }) + (job.contextTurns.some(turn => turn.isTarget && !turn.userContent)
+                }) + (job.characterId && job.storyScopeId===job.characterId
+                    ? '\n讨论作品时保留作品名、讲述者的家庭回忆、当下感受、双方回应及明确约定。作品中的情节只作讨论对象，勿作为双方亲历。保留计划、否定和提议原意。' : '')
+                    + (job.contextTurns.some(turn => turn.isTarget && !turn.userContent)
                     ? '\n本轮是角色主动消息，没有用户新发言；仅总结标记的角色正文，不得补写用户行为或回应。' : '')
             }];
 
@@ -6396,6 +6459,7 @@ const app = createApp({
 
         const discussionMemoryFields = job => job.worldDiscussion ? {
             worldDiscussion: true, worldRecallSources: job.worldRecallSources,
+            ...(job.discussionOrigin ? {discussionOrigin:job.discussionOrigin} : {}),
             ...(job.dialogueMemoryVersion === 1 ? {dialogueMemoryVersion:1, summaryModel:''} : {})
         } : {};
 
@@ -10767,29 +10831,38 @@ const app = createApp({
 
 
         const dialogueReviewOpen = ref(false);
-        const oldStats=ref(''), oldStatsStatus=ref('');
+        const oldStats=ref(''), oldStatsStatus=ref(''), attributionStats=ref(false), canCheckRefs=ref(false);
+        let statsReader;
         let oldStatsGeneration=0;
         function closeOldStats(){
             oldStatsGeneration++;
+            statsReader?.abort();
             document.getElementById('old-summary-stats')?.close();
             oldStats.value='';oldStatsStatus.value='';
         }
         watch([currentView,activeStoryBranchId,storyBranchSwitching,switchingCharacterIndex,()=>currentCharacter.value?.uuid],closeOldStats);
-        async function openOldStats(){
+        async function openOldStats(mode){
             const dlg=document.getElementById('old-summary-stats'),owner=currentCharacter.value?.uuid;
-            if(!dlg||dlg.open||currentView.value!=='memory'||activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID)return;
+            const verify=mode==='verify';
+            if(!dlg||dlg.open!==verify||currentView.value!=='memory'||activeStoryBranchId.value!==STORY_BRANCH_MAIN_ID)return;
+            if(verify && (!attributionStats.value || !canCheckRefs.value || !oldStats.value || !canReference.value))return;
+            canCheckRefs.value=false;
+            attributionStats.value=verify||mode==='attribution';
             const gen=++oldStatsGeneration;
+            statsReader?.abort();
+            statsReader=new AbortController();
+            const {signal}=statsReader;
             const ready=()=>owner&&currentCharacter.value?.uuid===owner&&owner===getCurrentStoryBranchScopeId()
                 &&activeStoryBranchId.value===STORY_BRANCH_MAIN_ID&&currentView.value==='memory'
                 &&switchingCharacterIndex.value===-1&&!storyBranchSwitching.value&&_classicMemoriesLoaded
                 &&!isConversationBusy.value&&!isClassicBatchExtracting.value&&!localStorage.getItem('rp_hub_full_backup_pending_v1');
             dialogueReviewOpen.value=false;
             oldStats.value='';oldStatsStatus.value='正在本机核对…';
-            dlg.showModal();
+            if(!verify)dlg.showModal();
             try{
                 if(ready()){
-                    // Runtime normalization can omit old compressed groups. Read just the stored
-                    // main summary bucket, never the chat bucket or a legacy fallback namespace.
+                    // Use the stored summary bucket: runtime normalization can omit
+                    // old groups. Never load the private main chat for this report.
                     const memories=await new Promise((resolve,reject)=>{
                         const tx=getMainDb().transaction('store','readonly');
                         const q=tx.objectStore('store').get('rp_hub_classic_memories_'+owner);
@@ -10797,10 +10870,28 @@ const app = createApp({
                         tx.onabort=tx.onerror=()=>reject(new Error('read'));
                     });
                     if(gen!==oldStatsGeneration||!dlg.open)return;
-                    if(ready())oldStats.value=window.RPHubDialogueMemoryPreview?.statistics?.({
-                        owner,scope:getCurrentStoryBranchScopeId(),branch:activeStoryBranchId.value,
-                        memories,canIndex:canIndexMainlineSummary,current:hasCurrentSummaryEmbedding
-                    })||'';
+                    if(!ready())throw createAbortReason();
+                    const args={owner,scope:getCurrentStoryBranchScopeId(),branch:activeStoryBranchId.value,
+                        memories,canIndex:canIndexMainlineSummary,current:hasCurrentSummaryEmbedding};
+                    const review=window.RPHubDialogueMemoryPreview;
+                    if(!attributionStats.value)oldStats.value=review.statistics(args);
+                    else {
+                        // Metadata only. Opening this report never reads world bodies.
+                        // Verifying the saved pointers takes a separate local action.
+                        const reader=verify ? await loadWorldRecall() : null;
+                        const stillHere=()=>!signal.aborted && gen===oldStatsGeneration && dlg.open &&
+                            ready() && (!verify || canReference.value);
+                        const verifySource=async ref=>{
+                            if(!stillHere())throw createAbortReason();
+                            if(!ref?.range)return null;
+                            return !!reader.readSpan(ref,await reader.resolve(ref,owner,signal));
+                        };
+                        const report=await review.attribution({...args,history:chatHistory.value,
+                            verify:reader?verifySource:null,signal,
+                            onReferences:found=>{if(stillHere()&&!reader)canCheckRefs.value=found;}
+                        });
+                        if(stillHere())oldStats.value=report;
+                    }
                 }
             }catch{ /* No content or request logging. */ }
             if(gen===oldStatsGeneration)oldStatsStatus.value=oldStats.value?'':'暂时读不到这条主线的摘要，请等主线空闲再试。';
@@ -10833,14 +10924,20 @@ const app = createApp({
             snapshot.turns.forEach(turnInfo => {
                 getClassicTurnSourceIds(turnInfo, 'assistant').forEach(id => currentTurnsByAssistantId.set(id, turnInfo.turn));
             });
+            // This row describes visible text, not the cost of a future prompt.
+            const chars = text => {
+                let count=0;
+                for(const _ of String(text || ''))count++;
+                return count;
+            };
             const getLiveLength = (ids, fallback) => {
                 const texts = (ids || [])
                     .map(id => messagesById.get(id))
                     .filter(Boolean)
                     .map(message => parseCot(message.content || '').main);
                 return texts.length
-                    ? texts.reduce((total, text) => total + text.length, 0)
-                    : parseCot(fallback || '').main.length;
+                    ? texts.reduce((total, text) => total + chars(text), 0)
+                    : chars(parseCot(fallback || '').main);
             };
             const sortedMemories = [...classicMemories.value]
                 .map(memory => {
@@ -10853,7 +10950,7 @@ const app = createApp({
                         || sourceMemories.map(item => item.sourceAssistantText || '').filter(Boolean).join('\n\n');
                     const userChars = getLiveLength(memory.sourceUserIds, userFallback);
                     const assistantChars = getLiveLength(memory.sourceAssistantIds, assistantFallback);
-                    const summaryChars = parseCot(memory.summary || '').main.length;
+                    const summaryChars = chars(memory.summary);
                     const liveTurns = (memory.sourceAssistantIds || [])
                         .map(id => currentTurnsByAssistantId.get(id))
                         .filter(Number.isFinite);
@@ -10873,9 +10970,7 @@ const app = createApp({
                         displayTurnStart,
                         displayTurnEnd,
                         originalChars: userChars + assistantChars,
-                        compressedChars: isSecondaryClassicMemory(memory)
-                            ? getClassicSecondaryMemoryMarker(memory).length + summaryChars
-                            : userChars + summaryChars
+                        summaryChars
                     };
                 })
                 .sort((a, b) => (b.displayTurnEnd || 0) - (a.displayTurnEnd || 0));
@@ -11436,7 +11531,7 @@ const app = createApp({
             quotaValue, quotaLoading, quotaError,
             // Memory System Exports
             reviewState, showRepair, closeRepair, repairAction,
-            dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, openOldStats, closeOldStats, copyOldStats,
+            dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, attributionStats, canCheckRefs, openOldStats, closeOldStats, copyOldStats,
             classicMemoryPage, classicMemoryPageCount, findNumber,findMode,findHint,matchedId,turnPage,seekMemory,memoryTop, memorySettings, retryingClassicMemoryId, retryClassicMemory,
             isActiveBatchExtracting: isClassicBatchExtracting,
             showMemoryBackfillModal, memoryBackfillProgress,

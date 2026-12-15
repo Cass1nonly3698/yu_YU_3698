@@ -2697,6 +2697,7 @@
                 </settings-page-header>
 
                 <template v-if="currentCharacter && activeStoryBranchId==='main'">
+                    <button type="button" class="list-card mb-2 w-full p-3 text-primary-700" @click="openOldStats('attribution')">核对跨世界摘要</button>
                     <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="openOldStats">统计旧记忆疑点</button>
                     <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="showRepair">按清单修复旧记忆</button>
                     <dialog id="memory-repair" aria-labelledby="repair-title" @cancel.prevent="!reviewState?.busy&&closeRepair()">
@@ -2764,11 +2765,13 @@
 
                     <dialog id="old-summary-stats" aria-labelledby="old-summary-label" @close="closeOldStats"
                         style="width:min(92vw,520px);max-height:85dvh;margin:auto;border:none;border-radius:16px;padding:18px;background:white;color:#293e50">
-                        <h2 id="old-summary-label" class="font-semibold">旧记忆疑点</h2>
+                        <h2 id="old-summary-label" class="font-semibold">{{ attributionStats ? '跨世界摘要核对' : '旧记忆疑点' }}</h2>
                         <p class="text-sm my-3">仅在本机查看标记，疑点不代表记忆有误。结果不含原文，不会修改记录。</p>
                         <textarea v-if="oldStats" :value="oldStats" readonly aria-label="统计结果" rows="9"
                             style="width:100%;max-height:40dvh;padding:8px;font-size:16px;line-height:1.6;user-select:text;-webkit-user-select:text"></textarea>
                         <p role="status" class="text-sm">{{oldStatsStatus}}</p>
+                        <button v-if="attributionStats && oldStats && canCheckRefs && canReference" type="button"
+                            class="py-3 text-primary-700" @click="openOldStats('verify')">在本机核验已引用的番外原文</button>
                         <div class="flex justify-between"><button type="button" class="p-3" @click="closeOldStats">关闭</button>
                         <button v-if="oldStats" type="button" class="text-primary-700 p-3" @click="copyOldStats">复制统计结果</button></div>
                     </dialog>
@@ -3017,7 +3020,7 @@
                                         <span v-if="memory.chantSource" class="memory-item__turn">微信聊天</span><span v-else class="memory-item__turn">第 {{ memory.displayTurnStart === memory.displayTurnEnd
                                             ? memory.displayTurnStart
                                             : memory.displayTurnStart + '-' + memory.displayTurnEnd }} 轮</span>
-                                        <span class="memory-item__chars" title="本轮原始正文 → 使用总结后的正文">{{ Number(memory.originalChars || 0).toLocaleString() }} → <b>{{ Number(memory.compressedChars || 0).toLocaleString() }}</b> 字</span>
+                                        <span class="memory-item__chars" title="双方正文合计与下方摘要各自的字数">原文 {{ Number(memory.originalChars || 0).toLocaleString() }} · 摘要 <b>{{ memory.summaryChars.toLocaleString() }}</b> 字</span>
                                         <button v-if="!memory.chantSource" type="button" @click="retryClassicMemory(memory)"
                                             :disabled="Boolean(retryingClassicMemoryId) || isActiveBatchExtracting"
                                             class="memory-item__retry"
