@@ -31,9 +31,11 @@
     const assent = /说定|约好|约定了|定好了|已确认|就这么定|就这么办|就按这个|就按你说的|说好了|双方确认/u;
     const directed = /记入|记进|加入日历|记到|帮我记|把.{1,55}(?:改到|改为|改成|取消|记下|记上|标为)|确认(?:改期|取消)|请.{0,8}(?:记录|补录|记下)|添加到/u;
     const speculative = /假如|假设|如果|要是|设想|开(?:个)?玩笑|逗你|说着玩|我(?:想|打算|建议|提议)|不一定|打个比方|比如|要不要|好不好|怎么样|不如|要不|或许|也许|考虑|可能|我提议|(?:先|暂时)?不(?:要|用|必)?(?:帮我)?(?:记|改|取消)|别(?:帮我)?(?:记|改)|能不能|[?？]|[吗呢][。！!\s]*$/u;
-    function offWorld(text, branches) {
-        return /番外|平行世界|支线|剧本|做梦|梦里|假想/u.test(text) ||
-            branches.some(b=>b.id!=='main' && b.name?.length>=2 && text.includes(b.name));
+    function offWorld(text) {
+        // Same boundary for journal, calendar and Chant. A branch name is
+        // neither a source nor a reason to block an unrelated family action.
+        const classify=window.RPHubDialogueMemory?.classify;
+        return classify ? classify(text).reported : /番外|平行世界|支线|做梦|梦里|假想/u.test(text);
     }
     const summary = i => ({id:i.id, title:i.title, date:i.date, time:i.time, timing:i.timing, zone:i.zone,
         status:C.statusLabel(i.status),category:i.category,...(i.repeat?{repeat:i.repeat}:{}),annual:i.annual,year:i.year, rev:i.rev,note:i.note.slice(0,160)});
