@@ -13,6 +13,39 @@
     // A cloud restore pauses the page's own saves so its stale state cannot overwrite what comes in; the page
     // reloads afterwards. Writes passed `force` still go through.
     let writesPaused = false;
+    // The main application opts in before hydration. Standalone backup tools use their own lock.
+    let startup = false, guarded = false, legacyFailure = null;
+    const writerKey = 'shore:conversation-write-v1';
+    let writer;
+    const beginStartup = () => {
+        startup = guarded = true;
+        writer = localStorage.getItem(writerKey);
+    };
+    const blocked = () => writesPaused || (guarded && !!localStorage.getItem('rp_hub_full_backup_pending_v1'));
+    const requireWrite = (options = {}) => {
+        if (startup || (writesPaused && !options.force) ||
+            (guarded && localStorage.getItem('rp_hub_full_backup_pending_v1')) ||
+            (options.current && !options.current())) {
+            throw Error('资料尚未读完、正在恢复或会话已经切换。');
+        }
+    };
+    // A one-token local fence, outside the portable database. Check it after
+    // entering the serialized IDB transaction, not while the write is queued.
+    // Even an aborted write may conservatively invalidate another open page.
+    const checkWriter = () => {
+        if (guarded && writer !== localStorage.getItem(writerKey)) throw conflict();
+    };
+    const markWriter = () => {
+        if (!guarded) return;
+        checkWriter();
+        const bytes = crypto.getRandomValues(new Uint32Array(4));
+        const next = bytes.join('-');
+        localStorage.setItem(writerKey, next);
+        writer = next;
+    };
+    const protectedKey = key => guarded && (key === 'rp_hub_characters' ||
+        (/^rp_hub_(chat|classic_memories|branches)_/.test(key) && key !== 'rp_hub_chat_preferences_v2'));
+    const conflict = () => Object.assign(Error('其他窗口已经更新资料，请保留当前编辑并重新打开。'), { name: 'StaleRecord' });
 
     const openAppDB = (name, version = DB_VERSION) => new Promise((resolve, reject) => {
         const request = indexedDB.open(name, version);
@@ -25,8 +58,8 @@
     });
 
     const initDB = async () => {
-        if (mainDb) return mainDb;
         if (initPromise) return initPromise;
+        if (mainDb) return mainDb;
         initPromise = (async () => {
             mainDb = await openAppDB(DB_NAME);
             try {
@@ -38,7 +71,7 @@
                     legacyDb = await openAppDB(LEGACY_DB_NAME, legacyVersion);
                 }
             } catch (error) {
-                console.warn('Legacy DB check failed:', error);
+                legacyFailure = error;
             }
             return mainDb;
         })();
@@ -102,30 +135,54 @@
     const scopedStorageKey = (name, id) => `${storageKey(name)}_${id}`;
     const legacyScopedStorageKey = (name, id) => `${legacyStorageKey(name)}_${id}`;
 
-    const dbSetTo = (targetDb, key, value, options) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite')
-            .objectStore('store')
-            .put(options.clone === false ? value : cloneForStorage(value), key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
+    // Resolve only after COMMIT. A successful put can still be followed by quota/abort failure.
+    const commitRecords = (records, options = {}) => new Promise((resolve, reject) => {
+        requireWrite(options);
+        const tx = mainDb.transaction('store', 'readwrite'), store = tx.objectStore('store');
+        let failure;
+        tx.onabort = () => reject(failure || tx.error || new DOMException('未能保存', 'AbortError'));
+        tx.oncomplete = () => resolve(true);
+        const apply = () => {
+            try {
+                requireWrite(options);
+                if (records.some(row => protectedKey(row.key))) markWriter();
+                else checkWriter();
+                for (const row of records) {
+                    if (row.remove) store.delete(row.key);
+                    else if (row.create) store.add(row.value, row.key);
+                    else store.put(row.value, row.key);
+                }
+            } catch (e) { failure = e; tx.abort(); }
+        };
+        // getKey is a barrier only, never read back a whole transcript to save it.
+        if (guarded) store.getKey(records[0].key).onsuccess = apply;
+        else apply();
     });
-
-    const dbSet = async (key, value, options = {}) => {
-        if (writesPaused && !options.force) return;
+    const writeRecords = async (records, options) => {
+        requireWrite(options);
         if (!mainDb) await initDB();
-        try {
-            return await dbSetTo(mainDb, key, value, options);
-        } catch (error) {
+        try { return await commitRecords(records, options); }
+        catch (error) {
             if (!isDatabaseClosingError(error)) throw error;
             await reopenMainDB();
-            return dbSetTo(mainDb, key, value, options);
+            return commitRecords(records, options);
         }
     };
+    const dbSet = (key, value, options = {}) => writeRecords([
+        { key, value: options.clone === false ? value : cloneForStorage(value) }
+    ], options);
 
     const dbGetFrom = (targetDb, key) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readonly').objectStore('store').get(key);
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = (event) => reject(event.target.error);
+        const tx = targetDb.transaction('store', 'readonly'), store = tx.objectStore('store');
+        const request = store.get(key);
+        const present = store.getKey(key);
+        tx.oncomplete = () => {
+            // Stored undefined is malformed. Only a genuinely missing key may
+            // inherit legacy data or start a new conversation.
+            if (request.result === undefined && present.result !== undefined) reject(Error('已有资料无法读取'));
+            else resolve(request.result);
+        };
+        tx.onabort = () => reject(tx.error || new DOMException('未能读取', 'AbortError'));
     });
 
     const dbGet = async (key) => {
@@ -141,29 +198,114 @@
 
     const dbGetWithLegacy = async (key, oldKey) => {
         const value = await dbGet(key);
-        if (value !== undefined || !legacyDb) return value;
-        const legacyValue = await dbGetFrom(legacyDb, oldKey);
-        if (legacyValue !== undefined) await dbSet(key, legacyValue);
-        return legacyValue;
+        if (value !== undefined) return value;
+        if (legacyFailure) throw legacyFailure;
+        if (!legacyDb) return undefined;
+        // A fallback read must never write back stale data during startup or restoration.
+        return dbGetFrom(legacyDb, oldKey);
     };
 
-    const dbDeleteFrom = (targetDb, key) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite').objectStore('store').delete(key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
-    });
-
-    const dbDeleteWithLegacy = async (key, oldKey) => {
-        if (!mainDb) await initDB();
-        await dbDeleteFrom(mainDb, key);
-        if (legacyDb) await dbDeleteFrom(legacyDb, oldKey);
+    const dbDeleteWithLegacy = async (key, oldKey, options) => {
+        await writeRecords([{ key, remove: true }], options);
+        if (legacyDb) await new Promise((resolve, reject) => {
+            requireWrite(options);
+            const tx = legacyDb.transaction('store', 'readwrite');
+            tx.objectStore('store').delete(oldKey);
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error || Error('旧资料清理未完成'));
+        });
     };
+
+    // The index belongs to the original card list only. Stage the old rows without
+    // modifying them. Use add (never put) for new keys and publish UUIDs last, in
+    // the same transaction. The separate legacy database remains read-only here.
+    const migrated = new Map();
+    const stageOwners = async assignments => {
+        if (legacyFailure) throw legacyFailure;
+        const keys = (await Promise.all([readStorageKeys(mainDb), readStorageKeys(legacyDb)]))
+            .flat().map(getStorageLogicalKey);
+        for (const { index, uuid } of assignments) {
+            if (keys.some(k => ['chat','classic_memories','branches'].some(n =>
+                k === n + '_' + uuid || k.startsWith(n + '_' + uuid + '__branch__'))))
+                throw conflict();
+            const copy = async (name, suffix = '') => {
+                const from = scopedStorageKey(name, index + suffix);
+                const to = scopedStorageKey(name, uuid + suffix);
+                const value = await dbGetWithLegacy(from, legacyScopedStorageKey(name, index + suffix));
+                if (value !== undefined) {
+                    if (name !== 'branches' && (!Array.isArray(value) ||
+                        value.some(item => !item || typeof item !== 'object' || Array.isArray(item))))
+                        throw Error('旧资料格式无法核对');
+                    migrated.set(to, { from, value });
+                }
+                return value;
+            };
+            const directory = await copy('branches');
+            if (directory !== undefined && (!Array.isArray(directory?.branches) || directory.branches.some(b =>
+                !b || typeof b.id !== 'string' || !b.id.trim() || b.id !== b.id.trim() || b.id.includes('__branch__')) ||
+                new Set(directory.branches.map(b => b.id)).size !== directory.branches.length))
+                throw Error('旧分支目录无法核对');
+            const suffixes = ['', ...(directory?.branches || []).filter(b => b.id !== 'main').map(b => '__branch__' + b.id)];
+            if (keys.some(k => ['chat','classic_memories'].some(n =>
+                k.startsWith(n + '_' + index + '__branch__') && !suffixes.includes(k.slice((n+'_'+index).length)))))
+                throw Error('旧分支归属无法核对');
+            for (const suffix of suffixes) {
+                const chat = await copy('chat', suffix);
+                const memory = await copy('classic_memories', suffix);
+                if (chat === undefined && (suffix || memory?.some(m => !m.chantSource)))
+                    throw Error('旧资料缺少对应聊天');
+            }
+        }
+    };
+    const finishStartup = async (original, assignments) => {
+        if (!startup || blocked()) throw Error('资料正在恢复。');
+        if (assignments.length) await new Promise((resolve, reject) => {
+            const tx = mainDb.transaction('store', 'readwrite'), store = tx.objectStore('store');
+            const cards = storageKey('characters'), get = store.get(cards);
+            let failure;
+            const abort = e => { failure = e; tx.abort(); };
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(failure || tx.error || Error('旧资料迁移没有完成。'));
+            get.onsuccess = () => {
+                try {
+                    const frozen = get.result ?? original;
+                    if (blocked() || JSON.stringify(frozen) !== JSON.stringify(original)) throw conflict();
+                    markWriter();
+                    for (const [key, { from, value }] of migrated) {
+                        store.add(value, key);
+                        store.delete(from);
+                    }
+                    const next = frozen.slice();
+                    for (const {index, uuid} of assignments) next[index] = { ...next[index], uuid };
+                    store.put(next, cards);
+                } catch (e) { abort(e); }
+            };
+        });
+        checkWriter();
+        migrated.clear();
+        startup = false;
+    };
+    const readScoped = async (name, id) => {
+        const key = scopedStorageKey(name, id);
+        if (startup && migrated.has(key)) return cloneForStorage(migrated.get(key).value);
+        return dbGetWithLegacy(key, legacyScopedStorageKey(name, id));
+    };
+    const commitConversation = (scope, chat, memories, current, create = false) => writeRecords([
+        { key: scopedStorageKey('chat', scope), value: chat, create },
+        { key: scopedStorageKey('classic_memories', scope), value: memories, create }
+    ], { current });
+
+    const commitImportedBranches = (owner, directory, records, current) => writeRecords([
+        ...records.map(({scope, rows}) => ({key: scopedStorageKey('chat', scope), value: rows})),
+        {key: scopedStorageKey('branches', owner), value: directory}
+    ], {current});
 
     const readStorageKeys = (targetDb) => new Promise((resolve, reject) => {
         if (!targetDb) return resolve([]);
-        const request = targetDb.transaction(['store'], 'readonly').objectStore('store').getAllKeys();
-        request.onsuccess = () => resolve(request.result.map(key => String(key)));
-        request.onerror = () => reject(request.error);
+        const tx = targetDb.transaction('store', 'readonly');
+        const request = tx.objectStore('store').getAllKeys();
+        tx.oncomplete = () => resolve(request.result.map(key => String(key)));
+        tx.onabort = () => reject(tx.error || Error('资料目录未能读取'));
     });
 
     const getStorageLogicalKey = (key) => {
@@ -176,7 +318,7 @@
     // Only explicit capacity edits may replace a saved model limit. A regular
     // settings save in another tab takes this field from the committed record.
     const changeSettings = update => new Promise((resolve,reject) => {
-        const blocked = () => writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
+        const blocked = () => startup || writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
         if(!mainDb || blocked()) throw Error('资料暂时不可写。');
         const key=storageKey('settings');
         const tx=mainDb.transaction('store','readwrite'),store=tx.objectStore('store');
@@ -185,6 +327,7 @@
         request.onsuccess=()=>{
             try{
                 if(blocked())throw Error('资料暂时不可写。');
+                checkWriter();
                 next=update(request.result);
                 store.put(next,key);
             }catch(error){failure=error;tx.abort();}
@@ -194,7 +337,7 @@
     });
     const updateRecallChannelLimits = changeSettings;
     const saveGeneralSettings = async (settings,preserveChannel,sameRoute) => {
-        if(writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1'))return null;
+        if(startup || blocked())return null;
         if(!mainDb)await initDB();
         const save=()=>changeSettings(previous=>{
             const snapshot=cloneForStorage(settings);
@@ -214,15 +357,17 @@
     };
 
     const updateBranchDirectory = (owner, update) => new Promise((resolve,reject) => {
-        const blocked = () => writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
+        const blocked = () => startup || writesPaused || localStorage.getItem('rp_hub_full_backup_pending_v1');
         if (!mainDb || blocked()) throw Error('资料暂时不可写，请稍后重试。');
         const key = scopedStorageKey('branches',owner);
         const tx = mainDb.transaction('store','readwrite');
-        const store = tx.objectStore('store'), request = store.get(key);
+        const store = tx.objectStore('store');
+        const request = store.get(key);
         let reason;
         request.onsuccess = () => {
             try {
                 if (blocked()) throw Error('资料暂时不可写，请稍后重试。');
+                markWriter();
                 store.put(update(request.result),key);
             } catch (error) {
                 reason = error;
@@ -236,7 +381,7 @@
     // Normal directory saves may originate in a tab that predates the last confirmation.
     // Only explicit marker edits (or whole-chat imports) may replace an existing marker.
     const saveBranchDirectory = async (owner,directory,resetWorld) => {
-        if (writesPaused) return;
+        requireWrite();
         const update = prior => {
             const entries = Array.isArray(prior?.branches) ? prior.branches : [];
             const existing = new Map(entries.filter(b=>b?.id).map(b=>[b.id,b]));
@@ -269,11 +414,13 @@
 
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
-        deleteScopedStoredValue: (name, id) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
+        beginStartup, stageOwners, finishStartup, commitConversation, commitImportedBranches,
+        abandonStartup: () => { if (startup) migrated.clear(); },
+        deleteScopedStoredValue: (name, id, options) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id), options),
         deleteStoredValue: (name) => dbDeleteWithLegacy(storageKey(name), legacyStorageKey(name)),
         getLegacyDb: () => legacyDb,
         getMainDb: () => mainDb,
-        getScopedStoredValue: (name, id) => dbGetWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
+        getScopedStoredValue: readScoped,
         getStoredValue: (name) => dbGetWithLegacy(storageKey(name), legacyStorageKey(name)),
         getStorageLogicalKey,
         initDB,
@@ -284,7 +431,7 @@
         saveGeneralSettings,
         saveStoryBoundary,
         saveBranchDirectory,
-        writesArePaused: () => writesPaused,
+        writesArePaused: () => startup || blocked(),
         setWritesPaused: (paused) => { writesPaused = paused; },
         setStoredValue: (name, value, options = {}) => dbSet(storageKey(name), value, options),
         unwrapForStorage
