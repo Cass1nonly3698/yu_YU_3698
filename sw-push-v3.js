@@ -115,25 +115,35 @@ self.addEventListener('notificationclick', event => {
             unrecordedClicks.delete(key);
         } catch (_) { /* Keep the manual veto until an explicit exit. */ }
         const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        const existing = windows.find(client => { const u = new URL(client.url); return u.origin === target.origin && u.pathname === target.pathname; });
+        // Embedded maintenance shares the letter URL. Navigating that frame
+        // invalidates its host dialog, even if the subsequent focus fails.
+        const isLetterWindow = client => {
+            if (!client?.url || client.frameType === 'nested') return false;
+            const url = new URL(client.url);
+            return url.origin === target.origin && url.pathname === target.pathname;
+        };
+        const letters = windows.filter(isLetterWindow);
         if (!recorded) {
             // Without a durable receipt, an iOS restart could lose BOTH the query and the in-memory veto.
             // Only focus an already explicit letter/maintenance document; never cold-open an ambiguous URL.
-            const letter = windows.find(client => {
-                const u = new URL(client.url);
-                return u.origin === target.origin && u.pathname === target.pathname &&
-                    (u.searchParams.has('notice') || u.searchParams.has('an-return') ||
-                        ['notice', 'maintenance'].includes(u.searchParams.get('entry')));
+            const letter = letters.find(client => {
+                const params = new URL(client.url).searchParams;
+                return params.has('notice') || params.has('an-return') ||
+                    ['notice', 'maintenance'].includes(params.get('entry'));
             });
             if (letter) { await letter.focus(); event.notification.close(); }
             return;
         }
         event.notification.close();
+        const [existing] = letters;
         let landed = existing ? await existing.navigate(target.href) : await self.clients.openWindow(target.href);
-        // Repair only a known letter client when the browser drops the destination parameters.
-        // Never navigate a returned chat client or create a second window as a retry.
-        if (landed?.url === entryPage.href) landed = await landed.navigate(target.href);
+        // iOS may substitute the installed start URL. Repair the legacy landing or
+        // a provably new, bare home window. Never redirect an existing chat/draft,
+        // a Chant deep link, a nested frame or an unidentified client.
+        const newHome = !existing && landed?.url === homePage.href && landed.id &&
+            landed.frameType === 'top-level' && !windows.some(w => w.id === landed.id || homeClient(w));
+        if (newHome || (isLetterWindow(landed) && landed.url === entryPage.href)) landed = await landed.navigate(target.href);
         if (existing) await existing.focus();
-        if (landed?.url === target.href) await forgetDeliveries([key]).catch(() => {});
+        if (isLetterWindow(landed) && landed.url === target.href) await forgetDeliveries([key]).catch(() => {});
     })());
 });

@@ -155,7 +155,14 @@
             } catch (e) { failure = e; tx.abort(); }
         };
         // getKey is a barrier only, never read back a whole transcript to save it.
-        if (guarded) store.getKey(records[0].key).onsuccess = apply;
+        if (guarded && globalThis.LemuriaPost && (options.reconcileLetters || records.some(r=>r.remove))) {
+            const changes=records.filter(r=>/^rp_hub_chat_.+/.test(r.key) && r.key!=='rp_hub_chat_preferences_v2' &&
+                !r.key.includes('__branch__') && (r.remove || Array.isArray(r.value))).map(r=>({
+                    owner:r.key.slice('rp_hub_chat_'.length),rows:r.value,remove:r.remove
+                }));
+            if(changes.length)LemuriaPost.reconcile(store,changes,apply,e=>{failure=e;tx.abort()});
+            else store.getKey(records[0].key).onsuccess=apply;
+        }else if (guarded) store.getKey(records[0].key).onsuccess = apply;
         else apply();
     });
     const writeRecords = async (records, options) => {
@@ -290,15 +297,15 @@
         if (startup && migrated.has(key)) return cloneForStorage(migrated.get(key).value);
         return dbGetWithLegacy(key, legacyScopedStorageKey(name, id));
     };
-    const commitConversation = (scope, chat, memories, current, create = false) => writeRecords([
+    const commitConversation = (scope, chat, memories, current, create = false, reconcileLetters = false) => writeRecords([
         { key: scopedStorageKey('chat', scope), value: chat, create },
         { key: scopedStorageKey('classic_memories', scope), value: memories, create }
-    ], { current });
+    ], { current, reconcileLetters });
 
     const commitImportedBranches = (owner, directory, records, current) => writeRecords([
         ...records.map(({scope, rows}) => ({key: scopedStorageKey('chat', scope), value: rows})),
         {key: scopedStorageKey('branches', owner), value: directory}
-    ], {current});
+    ], {current,reconcileLetters:true});
 
     const readStorageKeys = (targetDb) => new Promise((resolve, reject) => {
         if (!targetDb) return resolve([]);
@@ -414,6 +421,7 @@
 
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
+        assertPostWrite: () => {requireWrite();checkWriter();},
         beginStartup, stageOwners, finishStartup, commitConversation, commitImportedBranches,
         abandonStartup: () => { if (startup) migrated.clear(); },
         deleteScopedStoredValue: (name, id, options) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id), options),

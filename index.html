@@ -649,7 +649,7 @@
 
         <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><linearGradient id="an-functional-title-stroke" x1="0%" y1="0%" x2="100%" y2="35%"><stop offset="0%" stop-color="#C58BA9"/><stop offset="58%" stop-color="#FFF7FB"/><stop offset="100%" stop-color="#C4D9E8"/></linearGradient></defs></svg>
         <div v-if="shellNotice" class="shell-notice" role="status">{{shellNotice}}<button v-if="shellUndo" @click="undoShell">撤销</button></div>
-        <floating-navigation :view="(currentView.startsWith('cabinet') || ['calendar','shells','fry'].includes(currentView)) ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="!startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
+        <floating-navigation :view="(currentView.startsWith('cabinet') || ['calendar','shells','fry'].includes(currentView)) ? 'study' : currentView" :position="settings.residenceNavPosition" :blocked="currentView==='post' || !startupChatReady || isMobileKeyboardOpen || isNavigationOpen || !!residencePanel" @open="toggleNavigation" @move="saveResidencePosition"></floating-navigation>
         <app-navigation :current-view="currentView" :open="isNavigationOpen"
             :memory-processing="isActiveBatchExtracting"
             :ui-template-running="uiTemplateUpdateStatus.state === 'running'" :user="user"
@@ -661,7 +661,9 @@
 
 
 
-            <residence-spaces v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
+            <lemuria-page v-if="currentView==='post' &amp;&amp; postAllowed" :key="currentCharacter.uuid" :owner="currentCharacter.uuid" :bridge="postBridge" :request="postRequest" @back="goBackResidence"></lemuria-page>
+            <button v-else-if="currentView==='post'" type="button" @click="goBackResidence">请回到原主线查看信箱 · 返回</button>
+            <residence-spaces :post-due="postDue" v-if="['study','worlds','secret'].includes(currentView)" :view="currentView" :branches="storyBranches" :active-id="activeStoryBranchId" :character="currentCharacter" :busy="isConversationBusy || storyBranchSwitching" @back="goBackResidence" @entry="openResidenceEntry" @enter="enterResidenceBranch" @manage="manageResidenceBranch" @create="showResidenceCreate"></residence-spaces>
             <calendar-page v-if="currentView==='calendar'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :clock="calendarClock" :database="calendarDatabase" :shell-items="shellItems" :initial-day="shellCalendarDay" :journal-main="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" @journal="openJournalDay" @shells="openShells" @back="goBackResidence"></calendar-page>
             <fry-page v-if="currentView==='fry'" :key="currentCharacter?.uuid" :owner="currentCharacter?.uuid" :allowed="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" :clock="calendarClock" :database="calendarDatabase" :route="journalRoute" :shell-items="shellItems" @position="saveJournalPosition" @back="exitJournal"></fry-page>
             <keep-alive :max="1"><shell-page :resume-item="restoredJournalShell" @resumed="restoredJournalShell=''" :journal-main="activeStoryBranchId==='main' && startupChatReady && !storyBranchSwitching" @journal="openShellJournal" :key="JSON.stringify([currentCharacter?.uuid,shellVisit])" v-if="currentView==='shells'" :items="shellItems" :date="shellDate" :font-size="Number(settings.fontSize)||16" :database="calendarDatabase" @back="goBackResidence" @rename="renameShell" @remove="removeShell" @locate="locateShell" @reset-date="shellDate=''"></shell-page></keep-alive>
@@ -1215,6 +1217,9 @@
                                                 </g>
                                             </svg>
                                         </button>
+                                        <button v-if="postAllowed &amp;&amp; manualAuthor(msg) &amp;&amp; !msg.chantSource &amp;&amp; !msg.proactive" type="button" class="message-action-button" title="收录到小螺信箱" aria-label="收录到小螺信箱" @click="postFromChat(msg,index)">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m3 6 8 6a2 2 0 0 0 2 0l8-6"/></svg>
+                                        </button>
                                         <button @click="editMessage(index)"
                                             class="message-action-button"
                                             title="编辑">
@@ -1461,7 +1466,6 @@
                                 <button type="button" @click="openMailbox" class="island-button" title="老公的留言箱" aria-label="老公的留言箱" :disabled="!currentCharacter">
                                     <span aria-hidden="true">💌</span>
                                 </button>
-                                <a @click.prevent="openResidenceEntry('maintenance')" href="./push-test.html?entry=maintenance" class="island-button" title="海神来信 · 锁屏推送测试" aria-label="海神来信 · 锁屏推送测试">🐟</a>
                                 <!-- Context Viewer Button -->
                                 <button @click="showContextViewerModal = true" class="island-button"
                                     title="上下文查看器">
@@ -3405,7 +3409,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'dialogue-memory', 'dialogue-memory-preview', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'lemuria-store', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

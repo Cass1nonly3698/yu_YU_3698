@@ -174,6 +174,7 @@ const app = createApp({
         AppNavigation, WeatherMeter: window.ShoreWeatherMeter,
         ResidenceSpaces: window.RPHubResidence.ResidenceSpaces,
         FryPage: Vue.defineAsyncComponent(()=>import('./fry-page.js?v=journal-6')),
+        LemuriaPage: Vue.defineAsyncComponent(()=>import('./lemuria-page.js?v=1')),
         ShellPage: Vue.defineAsyncComponent(()=>import('./shell-page.js?v=fry-1')),
         CalendarPage: Vue.defineAsyncComponent(() => import('./calendar-page.js?v=series-1')),
         ArchiveCabinet: Vue.defineAsyncComponent({
@@ -1681,8 +1682,8 @@ const app = createApp({
                         try {
                             if (!getMainDb()) await initDB();
                             if (!current()) return false;
-                            if (together) await RPHubStorage.commitConversation(storyScopeId, historyToSave, memories, current);
-                            else await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, current });
+                            if (together) await RPHubStorage.commitConversation(storyScopeId, historyToSave, memories, current, false, token.removed);
+                            else await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, current, reconcileLetters:token.removed });
                             if (current() && (historyToSave.length || token.removed)) {
                                 token.removed = false;
                                 await afterChatCommit(storyScopeId, historyToSave);
@@ -4149,7 +4150,7 @@ const app = createApp({
                     if (!current()) return;
                     const rows = createInitialChatHistory(currentCharacter.value);
                     // Empty is valid only for an explicit, confirmed mutation of this session.
-                    await RPHubStorage.commitConversation(token.scope, rows, [], current);
+                    await RPHubStorage.commitConversation(token.scope, rows, [], current, false, true);
                     clearPendingChatImages();
                     clearPendingCardInteraction();
                     resetWorldSession();
@@ -11435,8 +11436,104 @@ const app = createApp({
             enterJournal(mark.source,mark.day,mark.entry,mark.cover);
             if(mark.source==='shells')journalRoute.value.shellId=mark.shellId;
         });
+        // Only the selected message is made available to the letter editor. The box
+        // never becomes a chat prompt, a memory source or a background notification.
+        const postDue=ref(false),postRequest=ref(null);
+        const postToday=()=>calendarClock().display.localMinute.slice(0,10);
+        const postAllowed=computed(()=>!!currentCharacter.value?.uuid && startupChatReady.value &&
+            activeStoryBranchId.value==='main' && getCurrentStoryBranchScopeId()===currentCharacter.value.uuid &&
+            !storyBranchSwitching.value && switchingCharacterIndex.value===-1);
+        let postTimer,postSeq=0;
+        function refreshPostDot(){
+            clearTimeout(postTimer);
+            const n=++postSeq;
+            if(!postAllowed.value || currentView.value!=='study'){postDue.value=false;return}
+            const owner=currentCharacter.value.uuid;
+            LemuriaPost.list(getMainDb(),owner).then(({items})=>{
+                if(n===postSeq)postDue.value=items.some(a=>!a.draft&&a.due&&LemuriaPost.state(a,postToday())==='ready');
+            }).catch(()=>{if(n===postSeq)postDue.value=false});
+            postTimer=setTimeout(refreshPostDot,60000-Date.now()%60000);
+        }
+        watch([postAllowed,currentView,()=>currentCharacter.value?.uuid],()=>{
+            postDue.value=false;
+            if(currentView.value!=='post')postRequest.value=null;
+            refreshPostDot();
+        },{flush:'sync'});
+        onMounted(()=>{
+            document.addEventListener('visibilitychange',refreshPostDot);
+            window.addEventListener('pageshow',refreshPostDot);
+        });
+        onBeforeUnmount(()=>{
+            clearTimeout(postTimer);postSeq++;
+            document.removeEventListener('visibilitychange',refreshPostDot);
+            window.removeEventListener('pageshow',refreshPostDot);
+        });
+        const postSafe=()=>postAllowed.value && ownsChat(boundChat) && !clearingChat &&
+            !RPHubStorage.writesArePaused() && !localStorage.getItem('rp_hub_full_backup_pending_v1');
+        const postSource=(s)=>{
+            const rows=chatHistory.value;
+            if(!postSafe() || s.owner!==currentCharacter.value.uuid || s.branch!=='main'|| s.world!=='main')return;
+            const i=rows.findIndex(m=>LemuriaPost.match(m,s)),m=rows[i];
+            if(i<0 || rows.some((r,j)=>j!==i&&LemuriaPost.match(r,s)) || !sourceValid(m,i,s.owner) ||
+                m.isEditing_Message || isConversationBusy.value)return;
+            return {i,m};
+        };
+        async function postFromChat(m,i){
+            const owner=currentCharacter.value?.uuid;
+            const ok=()=>currentView.value==='chat' && postSafe() && sourceValid(m,i,owner) &&
+                !m.isEditing_Message && !isConversationBusy.value;
+            try{
+                if(!ok())throw Error('请等消息完整保存后，从原主线收录。');
+                if(m.id==null || String(m.id)===''){
+                    m.id=generateUUID();
+                    if(!await saveChatHistoryNow())throw Error('原信编号未存好，请先核对聊天保存状态。');
+                }
+                const s={owner,branch:'main',world:'main',id:String(m.id),role:manualAuthor(m)};
+                const original=m.content;
+                const version=await sourceFingerprint(original);
+                if(!ok()||postSource(s)?.m!==m||original!==m.content)throw Error('原消息已变化或编号重复，请重新选择。');
+                postRequest.value={...s,version};
+                currentView.value='post';
+            }catch(e){showToast(manualFeedback(e),'warning')}
+        }
+        const postBridge={
+            db:getMainDb,today:postToday,
+            live:owner=>currentView.value==='post' && postSafe() && currentCharacter.value.uuid===owner,
+            operator:()=>user.name||'我',
+            async source(s,verifySaved=false){
+                const row=postSource(s);
+                if(!row)throw Error('找不到唯一的原主线消息，请回到聊天核对。');
+                const raw=row.m.content;
+                if(verifySaved){
+                    // Only at final confirmation. Never collect from an unsaved edit.
+                    const rows=await getScopedStoredValue('chat',s.owner);
+                    const matches=Array.isArray(rows)?rows.filter(r=>LemuriaPost.match(r,s)):[];
+                    if(matches.length!==1 || matches[0].content!==raw || !journalRowOwned(matches[0]))
+                        throw Error('还没能核对已保存的原消息。请先确认主线已保存，再回来收录。');
+                }
+                const version=await sourceFingerprint(raw);
+                const current=()=>postSource(s)?.m===row.m && row.m.content===raw;
+                if(!current())throw Error('这条消息已变化，请重新选择。');
+                const text=s.role==='user'?raw:stripUiTemplateUpdateBlock(parseCot(raw).main);
+                return {version,current,text:text.replace(/\r\n?/g,'\n'),
+                    reader:s.role==='user'?user.name:currentCharacter.value.name};
+            },
+            async locate(s){
+                const row=postSource(s);
+                if(!row||!await enterLocationWorld('main'))throw Error('没有找到可定位的原消息。');
+                if(postSource(s)?.m!==row.m)return;
+                chatRenderLimit.value=Math.max(chatRenderLimit.value,chatHistory.value.length-row.i);
+                await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+                if(postSource(s)?.m!==row.m)return;
+                const el=document.querySelector('[data-chat-index="'+row.i+'"]');
+                el?.scrollIntoView({block:'center',behavior:'instant'});
+                el?.classList.add('shell-location');setTimeout(()=>el?.classList.remove('shell-location'),1600);
+            }
+        };
+
         const openResidenceEntry = async key => {
             if (key === 'session') { residencePanel.value = 'session'; return; }
+            if(key==='post' && !postSafe()){showToast('请等原主线打开后，再从书房进入信箱。','warning');return;}
             if(key==='shells'){restoredJournalShell.value='';shells.openShells();return;}
             if(key==='fry'){enterJournal('study');return;}
             if(key==='calendar')shells.shellCalendarDay.value='';
@@ -11488,7 +11585,7 @@ const app = createApp({
         onMounted(() => window.addEventListener('an-residence-cached-return', preserveCachedPage));
         onBeforeUnmount(() => window.removeEventListener('an-residence-cached-return', preserveCachedPage));
         const goBackResidence = () => residenceNavigation.back();
-        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','shells','fry','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
+        const isResidenceFunctionView = computed(()=>!['chat','study','calendar','shells','post','fry','cabinet','cabinet-source','worlds','secret','generator','novel','square','maintenance'].includes(currentView.value));
         const saveResidencePosition = async point => {
             if(!startupChatReady.value)return;
             const previous=settings.residenceNavPosition;settings.residenceNavPosition=point;
@@ -11575,6 +11672,7 @@ const app = createApp({
         };
 
         return {
+            postBridge,postAllowed,postRequest,postFromChat,postDue,
             ...shells,journalIssue,manualEntry,manualAuthor,openManual,closeManual,manualSelect,chooseManualTarget,saveManual,journalCardPicker,journalInline,cardPair,cardDraftAt,saveCardMeasurement,captureJournalSelection,openJournalCard,saveJournalSelection,journalRecoveryBusy,journalRecoveryTarget,copyJournalDraft,retryJournalDraft,journalRoute,restoredJournalShell,openJournalDay,openShellJournal,saveJournalPosition,exitJournal,CoupleStatusLabel:CoupleCalendar.statusLabel,calendarClock, calendarDatabase:getMainDb, calendarCardsFor, confirmCalendarCard, dismissCalendarCard, undoCalendarCard,
             goBackResidence, isResidenceFunctionView, saveResidencePosition, leaveForResidenceBackup, leaveForResidenceMaintenance,
             residencePanel, residenceSelected, residenceParent, residenceSelectedName,
