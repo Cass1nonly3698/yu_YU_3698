@@ -235,7 +235,7 @@
                 }
                 await setScopedStoredValue(entry.name, entry.id, await download(entry), { clone: false, force: true });
                 // Summaries were made from the chat this one replaces, so they no longer match it.
-                if (entry.name === 'chat') await deleteScopedStoredValue('classic_memories', entry.id);
+                if (entry.name === 'chat') await deleteScopedStoredValue('classic_memories', entry.id, { force: true });
             }
             // A replaced character keeps nothing the backup lacks, such as a branch made only here.
             const incomingKeys = new Set(entries.map(entry => `${entry.name}_${entry.id}`));
@@ -243,8 +243,8 @@
             for (const list of owners.values()) {
                 for (const { name, id } of list) {
                     if (incomingKeys.has(`${name}_${id}`)) continue;
-                    await deleteScopedStoredValue(name, id);
-                    if (name === 'chat') await deleteScopedStoredValue('classic_memories', id);
+                    await deleteScopedStoredValue(name, id, { force: true });
+                    if (name === 'chat') await deleteScopedStoredValue('classic_memories', id, { force: true });
                 }
             }
             const localCharacters = (await getStoredValue('characters')) || [];
@@ -298,7 +298,7 @@
 
         const startCloudBackup = () => run(async () => {
             setProgress({ label: '正在保存当前数据', percent: 0, detail: '' });
-            await saveAll();
+            if (await saveAll() === false) throw new Error('当前资料尚未保存，已取消备份，请保留页面并重试。');
             const { key, expiresAt, total, skipped, replaced } = await createBackup(setProgress, cloudBackup.key || undefined);
             Object.assign(cloudBackup, { key, expiresAt });
             try {
