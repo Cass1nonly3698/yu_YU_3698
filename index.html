@@ -1461,7 +1461,6 @@
                                 <button type="button" @click="openMailbox" class="island-button" title="老公的留言箱" aria-label="老公的留言箱" :disabled="!currentCharacter">
                                     <span aria-hidden="true">💌</span>
                                 </button>
-                                <a @click.prevent="openResidenceEntry('maintenance')" href="./push-test.html?entry=maintenance" class="island-button" title="海神来信 · 锁屏推送测试" aria-label="海神来信 · 锁屏推送测试">🐟</a>
                                 <!-- Context Viewer Button -->
                                 <button @click="showContextViewerModal = true" class="island-button"
                                     title="上下文查看器">
@@ -3405,7 +3404,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'dialogue-memory', 'dialogue-memory-preview', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'lemuria-store', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

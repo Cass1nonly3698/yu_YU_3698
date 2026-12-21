@@ -9,6 +9,8 @@
     const MAX_BYTES = 128 * 1024 * 1024, MAX_FILE_BYTES = 180 * 1024 * 1024;
     const PENDING = 'rp_hub_full_backup_pending_v1', LOCK = 'rp-hub-local-data-v1';
     const JOURNAL = 'RPHubFullBackupJournal', MAIN = 'RPHubDB', LEGACY = 'SillyTavernDB';
+    const POST='rp_hub_lemuria_v1', PHOTOS='rp_hub_lemuria_photos_v1';
+    const postApi=()=>typeof module==='object' && module.exports?require('./lemuria-store.js'):globalThis.LemuriaPost;
     const SHELLS='rp_hub_shells_v1', SHELL_IMAGES='rp_hub_shell_assets_v1';
     const FRY='rp_hub_fry_journal_v1', FRY_MEDIA='rp_hub_fry_keepsakes_v1';
     const SOCIAL='rp_hub_chant_social_v1';
@@ -17,7 +19,7 @@
     const GLOBAL = new Set(['characters', 'settings', 'presets', 'regex', 'global_regex', 'worldinfo',
         'global_worldinfo', 'worldinfo_settings', 'global_ui_templates', 'active_tools', 'user',
         'user_profiles', 'active_profile_id', 'last_active_char', 'memory_settings',
-        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'shells_v1', 'shell_assets_v1','fry_journal_v1','fry_keepsakes_v1','chant_social_v1','chant_group_archives_v1','chant_history_v1']);
+        'chat_preferences_v2', 'token_usage_history', 'proactive_v1', 'novel_library', 'couple_calendar_v1', 'lemuria_v1','lemuria_photos_v1','shells_v1', 'shell_assets_v1','fry_journal_v1','fry_keepsakes_v1','chant_social_v1','chant_group_archives_v1','chant_history_v1']);
     const LOCAL = ['rphub-appearance', 'rp_hub_visual_cottage_v1', 'rp_hub_proactive_config_v1'];
     class BackupError extends Error {
         constructor(code, message) { super(message); this.name = 'BackupError'; this.code = code; }
@@ -246,6 +248,8 @@
             else if (key === 'rp_hub_global_worldinfo') out.worldinfo += value.length;
             else if(key===FRY){out.fryEntries=value.books.reduce((n,b)=>n+b.entries.length,0);out.fryNotes=value.books.reduce((n,b)=>n+b.entries.reduce((k,e)=>k+e.notes.length,0),0);}
             else if(key===FRY_MEDIA)out.fryImages=Object.keys(value.pool).length;
+            else if(key===POST){out.postDrafts=value.items.filter(a=>a.draft).length;out.postLetters=value.items.length-out.postDrafts;}
+            else if(key===PHOTOS)out.postPhotos=Object.keys(value).length;
             else if(key===SHELLS) out.shells=value.items.length;
             else if(key===SHELL_IMAGES) out.shellImages=Object.keys(value).length;
             else if (key === CALENDAR) {
@@ -340,6 +344,14 @@
         for (const r of snapshot.local) {
             if (!object(r) || Object.keys(r).some(k => !['key', 'value'].includes(k)) || !allowedLocal(r.key) || locals.has(r.key) || typeof r.value !== 'string') fail('FORMAT', '本地设置格式无效');
             locals.add(r.key);
+        }
+        if(records.has(POST)||records.has(PHOTOS)){
+            try {
+                const box=records.get(POST);
+                postApi().validate(box,records.get(PHOTOS));
+                const ids=new Set((records.get('rp_hub_characters')||[]).map(c=>c.uuid));
+                for(const a of box.items)if(!ids.has(a.owner))throw Error();
+            }catch(_){fail('FORMAT','小螺信箱的信件、归属、草稿或照片无法核对，已停止处理');}
         }
         if(records.has(SHELLS) || records.has(SHELL_IMAGES)){
             const api=typeof module==='object' && module.exports?require('./shell-store.js'):globalThis.ShoreShells;
@@ -561,10 +573,13 @@
             }
             const pool=snapshot.records.find(r=>r.key===SHELL_IMAGES)?.value;
             const fryPool=snapshot.records.find(r=>r.key===FRY_MEDIA)?.value?.pool;
-            for(const images of [pool,fryPool])for(const [id,image] of Object.entries(images||{})){
+            const letters=snapshot.records.find(r=>r.key===POST)?.value;
+            if(letters)try{await postApi().checkSelections(letters)}catch{fail('INTEGRITY','原信和选段不一致，请核对备份');}
+            const photos=snapshot.records.find(r=>r.key===PHOTOS)?.value;
+            for(const images of [pool,fryPool,photos])for(const [id,image] of Object.entries(images||{})){
                 const bytes=new Uint8Array(await env.crypto.subtle.digest('SHA-256',image.bytes));
                 const actual=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
-                if(actual!==id)fail('INTEGRITY','拾贝原图与收藏指纹不一致，已停止处理');
+                if(actual!==id)fail('INTEGRITY',images===photos?'小螺信箱照片与原图指纹不一致，已停止处理':'拾贝原图与收藏指纹不一致，已停止处理');
             }
             return snapshot;
         }
@@ -574,7 +589,7 @@
                 for (const record of rows) {
                     const key = typeof record.key === 'string' ? logical(record.key) : record.key;
                     // The novel generator writes one exact key in MAIN. Never merge an unverified alias.
-                    if (!allowed(key) || isDeviceRecord(key) || ([SOCIAL,NOVEL_LIBRARY, CALENDAR,SHELLS,SHELL_IMAGES,FRY,FRY_MEDIA].includes(key) && (rows !== primary || record.key !== key)))
+                    if (!allowed(key) || isDeviceRecord(key) || ([SOCIAL,NOVEL_LIBRARY, CALENDAR,POST,PHOTOS,SHELLS,SHELL_IMAGES,FRY,FRY_MEDIA].includes(key) && (rows !== primary || record.key !== key)))
                         fail('UNKNOWN_KEY', '发现未支持的数据键；为防遗漏，已停止备份或预检');
                     merged.set(key, { key, value: record.value });
                 }

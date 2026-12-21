@@ -1681,8 +1681,8 @@ const app = createApp({
                         try {
                             if (!getMainDb()) await initDB();
                             if (!current()) return false;
-                            if (together) await RPHubStorage.commitConversation(storyScopeId, historyToSave, memories, current);
-                            else await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, current });
+                            if (together) await RPHubStorage.commitConversation(storyScopeId, historyToSave, memories, current, false, token.removed);
+                            else await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, current, reconcileLetters:token.removed });
                             if (current() && (historyToSave.length || token.removed)) {
                                 token.removed = false;
                                 await afterChatCommit(storyScopeId, historyToSave);
@@ -4149,7 +4149,7 @@ const app = createApp({
                     if (!current()) return;
                     const rows = createInitialChatHistory(currentCharacter.value);
                     // Empty is valid only for an explicit, confirmed mutation of this session.
-                    await RPHubStorage.commitConversation(token.scope, rows, [], current);
+                    await RPHubStorage.commitConversation(token.scope, rows, [], current, false, true);
                     clearPendingChatImages();
                     clearPendingCardInteraction();
                     resetWorldSession();

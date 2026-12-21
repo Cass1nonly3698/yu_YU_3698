@@ -99,7 +99,9 @@
         </template>
         <template v-else><p class="room-note">🦀：誓死守护海神海后的财产安全！</p><button class="vault" @click="$emit('entry','vault')"><span class="an-vault-icon" v-html="icon('lock')"></span><span><h3>保险柜</h3><p>完整加密备份与恢复</p></span><span class="an-vault-arrow" v-html="icon('right')"></span></button>
           <section v-for="group in groups" :key="group.title" class="secret-group"><h3>{{ group.title }}</h3><div class="secret-list"><button v-for="item in group.items" :key="item[2]" class="setting-row" @click="$emit('entry',item[2])" :data-an-entry="item[2]" :data-open-local-opening="item[2]==='opening'?'':null"><span class="an-setting-icon" v-html="icon(item[0])"></span><span class="row-label">{{ item[1] }}</span><span class="an-row-arrow" v-html="icon('right')"></span></button></div></section>
-          <details class="settings-details"><summary>更多工具 <span v-html="icon('down')"></span></summary><button v-for="item in more" :key="item[2]" class="setting-row" @click="$emit('entry',item[2])" :data-an-entry="item[2]"><span class="an-setting-icon" v-html="icon(item[0])"></span><span class="row-label">{{ item[1] }}</span><span class="an-row-arrow" v-html="icon('right')"></span></button><p class="an-attribution">基于 <a href="https://github.com/STA1N156/RP-Hub" target="_blank" rel="noopener">RP-Hub · STA1N156</a> · <a href="LICENSE" target="_blank">CC BY-NC 4.0</a></p></details>
+          <details class="settings-details"><summary>更多工具 <span v-html="icon('down')"></span></summary><button v-for="item in more" :key="item[2]" class="setting-row" @click="$emit('entry',item[2])" :data-an-entry="item[2]"><span class="an-setting-icon" v-html="icon(item[0])"></span><span class="row-label">{{ item[1] }}</span><span class="an-row-arrow" v-html="icon('right')"></span></button>
+            <a class="setting-row" href="https://github.com/STA1N156/RP-Hub/releases" target="_blank" rel="noopener noreferrer"><span class="an-setting-icon" v-html="icon('book')"></span><span class="row-label">查看 RP-Hub 更新</span><span class="an-row-arrow" v-html="icon('right')"></span></a>
+            <p class="an-attribution">基于 <a href="https://github.com/STA1N156/RP-Hub" target="_blank" rel="noopener">RP-Hub · STA1N156</a> · <a href="LICENSE" target="_blank">CC BY-NC 4.0</a></p></details>
         </template>
       </div>
     </section>`
@@ -840,28 +842,46 @@
                 updateCountdown();
                 countdownTimer = setInterval(updateCountdown, 250);
             };
-            const showRemoteUpdate = (versionId) => {
-                clearTimers();
-                remoteUpdateId.value = versionId;
-                pendingRemoteUpdateId.value = null;
-                countdown.value = 0;
-                scrolledToBottom.value = true;
-                show.value = true;
+            const upstream = window.RPHubUpdateCheck;
+            let checkedLocal = false;
+            let requesting = false;
+            let release;
+            const presentPending = () => {
+                const id = pendingRemoteUpdateId.value;
+                if (!checkedLocal || !id || show.value || document.hidden || requesting) return;
+                const present = () => {
+                    if (!checkedLocal || show.value || document.hidden) return;
+                    const next = pendingRemoteUpdateId.value;
+                    pendingRemoteUpdateId.value = null;
+                    if (!upstream.unread(next)) return;
+                    clearTimers();
+                    remoteUpdateId.value = next;
+                    countdown.value = 0;
+                    scrolledToBottom.value = true;
+                    show.value = true;
+                };
+                // A second foreground window waits for its next focus. Recheck
+                // the durable acknowledgement inside the lock before showing.
+                if (!navigator.locks?.request) return present();
+                requesting = true;
+                navigator.locks.request(upstream.readKey, { ifAvailable: true }, lock => {
+                    requesting = false;
+                    if (!lock) return;
+                    present();
+                    if (remoteUpdateId.value) return new Promise(resolve => { release = resolve; });
+                }).catch(() => { requesting = false; present(); });
             };
-            const handleRemoteUpdate = (event) => {
-                const versionId = event.detail.versionId;
-                if (remoteUpdateId.value !== null) {
-                    remoteUpdateId.value = Math.max(remoteUpdateId.value, versionId);
-                } else if (show.value) {
-                    pendingRemoteUpdateId.value = Math.max(pendingRemoteUpdateId.value || 0, versionId);
-                } else {
-                    showRemoteUpdate(versionId);
-                }
+            const handleRemoteUpdate = event => {
+                const versionId = event.detail?.versionId;
+                if (!upstream.unread(versionId) || versionId <= (remoteUpdateId.value || 0)) return;
+                pendingRemoteUpdateId.value = Math.max(pendingRemoteUpdateId.value || 0, Number(versionId));
+                presentPending();
             };
             const check = () => {
-                if (remoteUpdateId.value !== null || pendingRemoteUpdateId.value !== null) return;
+                checkedLocal = true;
+                if (show.value) return;
                 const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id'), 10);
-                if (Number.isFinite(lastId) && lastId >= props.update.id) return;
+                if (Number.isFinite(lastId) && lastId >= props.update.id) return presentPending();
 
                 show.value = true;
                 scrolledToBottom.value = false;
@@ -873,16 +893,31 @@
                     }
                 }, 100);
             };
-            const close = () => {
-                if (countdown.value > 0) return;
+            const dismiss = () => {
                 show.value = false;
                 clearTimers();
                 remoteUpdateId.value = null;
-                localStorage.setItem('roleplay_hub_update_id', String(props.update.id));
-                if (pendingRemoteUpdateId.value !== null) {
-                    const versionId = pendingRemoteUpdateId.value;
-                    layoutTimer = setTimeout(() => showRemoteUpdate(versionId), 150);
-                }
+                release?.();
+                release = null;
+                if (pendingRemoteUpdateId.value) layoutTimer = setTimeout(presentPending, 150);
+            };
+            const close = () => {
+                if (!show.value || countdown.value > 0) return;
+                if (remoteUpdateId.value) upstream.confirm(remoteUpdateId.value);
+                else localStorage.setItem('roleplay_hub_update_id', String(props.update.id));
+                dismiss();
+            };
+            const onVisibility = () => {
+                if (document.hidden && remoteUpdateId.value) {
+                    // A background tab cannot hold the reminder lock indefinitely.
+                    pendingRemoteUpdateId.value = Math.max(pendingRemoteUpdateId.value || 0, remoteUpdateId.value);
+                    dismiss();
+                } else presentPending();
+            };
+            const onRead = event => {
+                if (event.key !== upstream.readKey) return;
+                if (!upstream.unread(pendingRemoteUpdateId.value)) pendingRemoteUpdateId.value = null;
+                if (remoteUpdateId.value && !upstream.unread(remoteUpdateId.value)) dismiss();
             };
             const handleScroll = (event) => {
                 const element = event.target;
@@ -890,9 +925,17 @@
             };
 
             window.addEventListener('rphub:update-available', handleRemoteUpdate);
+            window.addEventListener('storage', onRead);
+            window.addEventListener('focus', presentPending);
+            document.addEventListener('visibilitychange', onVisibility);
             expose({ check });
             onBeforeUnmount(() => {
                 clearTimers();
+                checkedLocal = false;
+                release?.();
+                window.removeEventListener('storage', onRead);
+                window.removeEventListener('focus', presentPending);
+                document.removeEventListener('visibilitychange', onVisibility);
                 window.removeEventListener('rphub:update-available', handleRemoteUpdate);
             });
             return { contentEl, countdown, handleScroll, close, remoteUpdateId, scrolledToBottom, show };
@@ -908,7 +951,9 @@
                     </div>
                     <div ref="contentEl" class="p-4 max-h-[75vh] overflow-y-auto custom-scrollbar update-content" @scroll="handleScroll">
                         <div v-if="remoteUpdateId" class="py-6 text-center">
-                            <p class="text-lg font-bold text-gray-800">发现新版本，手动刷新页面后更新</p>
+                            <p class="text-lg font-bold text-gray-800">RP-Hub 发布了新版本（{{ remoteUpdateId }}）。</p>
+                            <p class="mt-2 text-sm text-gray-600">岸会单独评估适用的更新，无需刷新。</p>
+                            <a class="inline-block mt-4 text-primary-600" href="https://github.com/STA1N156/RP-Hub/releases" target="_blank" rel="noopener noreferrer">查看 RP-Hub 更新</a>
                         </div>
                         <div v-else class="prose prose-sm prose-gray max-w-none">
                             <div class="markdown-body" v-html="renderMarkdown(update.content, 'assistant', true)"></div>

@@ -3,6 +3,18 @@
     'use strict';
     const root = document.documentElement;
     const url = new URL(location.href);
+    // Old installed icons and notification launches can both arrive here.
+    // The test form is opt-in in the HTML itself; timeouts must never reveal it.
+    const maintenance = url.searchParams.get('entry') === 'maintenance';
+    const notice = url.searchParams.get('entry') === 'notice' || url.searchParams.has('notice');
+    function reveal(id) { document.getElementById(id)?.removeAttribute('hidden'); }
+    function showLetter() { reveal('entry-content'); }
+    if (maintenance || notice) showLetter();
+    if (maintenance) {
+        reveal('entry-settings');
+        reveal('entry-footer');
+        document.getElementById('entry-maintenance')?.setAttribute('hidden', '');
+    }
     const controller = navigator.serviceWorker?.controller;
     const expected = new URL('sw-push-v3.js', url).href;
     if (controller?.scriptURL === expected && url.searchParams.get('entry') === 'notice') {
@@ -73,6 +85,7 @@
             if (data?.version !== 1 || data.home !== true || !Array.isArray(data.keys) || data.keys.length ||
                 document.hidden || !compatible()) {
                 if (data?.version === 1 && Array.isArray(data.keys) && data.keys.length) {
+                    showLetter();
                     document.querySelector('nav a[href]')?.addEventListener('click', event => {
                         if (event.isTrusted) controller.postMessage({type:'an-entry-manual-v1', keys:data.keys});
                     }, {once:true});

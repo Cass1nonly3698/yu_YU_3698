@@ -62,7 +62,7 @@ async function openMail(page, suffix='') {
     await go(page, 'push-test.html'+suffix);
     await page.waitForFunction(() => !document.documentElement.hasAttribute('data-direct-home') && document.querySelector('nav a'));
     assert.equal(new URL(page.url()).pathname, prefix+'push-test.html');
-    assert(await page.locator('nav a').isVisible());
+    assert(await page.locator('nav a').first().isVisible());
 }
 async function seedData(page) {
     const clip = path.join(temporary, 'test.mp4');
@@ -108,10 +108,12 @@ async function snapshot() {
 async function fakeClick(data, outcome='null', existing=false, writeFailure=false) {
     return worker.evaluate(async ({data,outcome,existing,writeFailure}) => {
         const calls=[], clients=self.clients;
-        const target = href => {calls.push(href);return outcome==='exact'?{url:href}:outcome==='bare'?{url:new URL('push-test.html',self.registration.scope).href,navigate:async retry=>{calls.push(retry);return null;}}:null;};
+        const target = href => {calls.push(href);
+            if (outcome.startsWith('home')) return {url:new URL('index.html',self.registration.scope).href,id:'opened',frameType:'top-level',navigate:async href=>{calls.push(href);return {url:href}}};
+            return outcome==='exact'?{url:href}:outcome==='bare'?{url:new URL('push-test.html',self.registration.scope).href,navigate:async retry=>{calls.push(retry);return null;}}:null;};
         const mock={url:new URL('push-test.html?entry=maintenance',self.registration.scope).href, navigate:async href=>target(href),focus:async()=>{calls.push('focus');}};
         Object.defineProperties(clients,{
-            matchAll:{configurable:true,value:async()=>existing?[mock]:[]},
+            matchAll:{configurable:true,value:async()=>existing?[mock]:outcome==="home-running"?[{url:new URL("index.html",self.registration.scope).href,id:"opened"}]:[]},
             openWindow:{configurable:true,value:async href=>target(href)}
         });
         const originalPut=IDBObjectStore.prototype.put;
@@ -174,6 +176,137 @@ async function inContext(fn) {
     } finally {await browser.close();}
 }
 async function passed(label, fn) {await fn();cases.push(label);console.log('PASS',label);}
+
+// Use real WindowClients and navigation. Stub OS open/focus because injected
+// events cannot grant activation. Only the last control varies client order.
+async function clickWithMaintenance(options) {
+    return worker.evaluate(async ({failWrite = false, landing = 'exact', nestedFirst = false}) => {
+        const calls = [];
+        const describe = c => [c.frameType, new URL(c.url).pathname.split('/').pop(), new URL(c.url).searchParams.get('entry')];
+        const seen = [];
+        const proto = WindowClient.prototype;
+        const {navigate,focus} = proto;
+        const put = IDBObjectStore.prototype.put;
+        let refused = false;
+        try {
+            const list = clients.matchAll.bind(clients);
+            clients.matchAll = async query => {
+                const all = await list(query);
+                if (nestedFirst) all.sort((a,b)=>Number(b.frameType==='nested')-Number(a.frameType==='nested'));
+                seen.push(...all.map(describe));
+                return all;
+            };
+            proto.navigate = function(href) {
+                calls.push(['navigate', ...describe(this)]);
+                return navigate.call(this,href);
+            };
+            proto.focus = async function() {
+                calls.push(['focus', ...describe(this)]);
+                return this;
+            };
+            clients.openWindow = async href => {
+                const u = new URL(href);
+                calls.push(['open', u.pathname.split('/').pop(), u.searchParams.get('entry'), u.searchParams.get('notice')]);
+                if (landing === 'null') return null;
+                if (landing === 'nested') return {
+                    url: new URL('push-test.html', self.registration.scope).href, frameType: 'nested',
+                    navigate: async () => { calls.push(['navigate','nested']); return null; }
+                };
+                return {url:href,frameType:'top-level'};
+            };
+            if (failWrite) IDBObjectStore.prototype.put = function(...args) {
+                if (this.name === 'pending') { refused=true; throw Error('synthetic unavailable receipt'); }
+                return put.apply(this,args);
+            };
+            const event = new Event('notificationclick');
+            let completion;
+            Object.defineProperties(event, {
+                notification: {value:{data:{id:'01234567-89ab-4cde-abcd-0123456789ab'},close(){}}},
+                waitUntil: {value:promise=>{completion=promise;}}
+            });
+            self.dispatchEvent(event);
+            await completion;
+            return {seen, calls, refused};
+        } finally {
+            proto.navigate=navigate; proto.focus=focus;
+            delete clients.matchAll; delete clients.openWindow; IDBObjectStore.prototype.put=put;
+        }
+    }, options);
+}
+
+async function checkEmbeddedMaintenance() {
+    await seedData(seed);
+    await register();
+    const before = await snapshot();
+    const home = await newPage();
+    await go(home,'index.html');
+    await waitForChat(home);
+    await home.waitForFunction(()=>document.querySelector('#local-opening').hidden);
+    const original = await home.evaluate(()=>performance.timeOrigin);
+    const draft = '合成草稿，不能随通知消失';
+    await home.locator('.island-input').fill(draft);
+    await appEval(home,a=>a.currentView='secret');
+    await home.locator('.settings-details summary').click();
+    await home.locator('[data-an-entry="maintenance"]').click();
+    const frame = home.frameLocator('dialog[data-chat-letters] iframe');
+    await frame.locator('#connect').waitFor();
+    const field = frame.locator('#worker-url');
+    const pending = 'https://synthetic.invalid/unsaved';
+    await field.fill(pending);
+    const traces = [];
+    const id = '01234567-89ab-4cde-abcd-0123456789ab';
+    const open = [['open','push-test.html','notice',id]];
+    const check = async (options, expected) => {
+        await home.bringToFront();
+        await field.focus();
+        const trace = await clickWithMaintenance(options);
+        traces.push({options,...trace});
+        assert(trace.seen.some(c=>c[0]==='nested' && c[2]==='maintenance'));
+        assert.equal(trace.refused, Boolean(options.failWrite));
+        assert.deepEqual(trace.calls.map(c=>c[0]==='open'?c:c.slice(0,3)), expected);
+        assert.equal(await home.evaluate(()=>performance.timeOrigin),original);
+        assert.equal(await appEval(home,a=>a.userInput),draft);
+        assert(await field.isVisible());
+        assert.equal(await field.inputValue(),pending);
+        assert.equal(await home.getByText('页面暂时打不开，请联网后再试。').count(),0);
+    };
+    await passed('仅内嵌维护时，普通通知只请求一次独立来信，保留两个草稿',()=>check({},open));
+    await passed('新窗返回空或嵌套旧入口时不再开窗，不重导航内嵌页',async()=>{
+        await check({landing:'null'},open);
+        await check({landing:'nested'},open);
+    });
+    await passed('回执写入失败，只有内嵌维护时不导航、不聚焦、不开窗',()=>check({failWrite:true},[]));
+    const standalone = await newPage();
+    await openMail(standalone,'?notice=11234567-89ab-4cde-abcd-0123456789ab');
+    const focus = ['focus','top-level','push-test.html'];
+    await passed('内嵌维护与独立旧来信并存时只复用独立来信',async()=>{
+        await check({},[['navigate','top-level','push-test.html'],focus]);
+        await standalone.locator('#clicked-notice').filter({hasText:id}).waitFor();
+    });
+    await passed('回执写入失败且两者并存时只聚焦独立来信',async()=>{
+        const prior = standalone.url();
+        await check({failWrite:true},[focus]);
+        assert.equal(standalone.url(),prior);
+    });
+    await passed('交换相同路径的窗口顺序，内嵌排在首位也只选独立来信',async()=>{
+        await check({nestedFirst:true},[['navigate','top-level','push-test.html'],focus]);
+        await standalone.locator('#clicked-notice').filter({hasText:id}).waitFor();
+        await check({nestedFirst:true, failWrite:true},[focus]);
+        for (const trace of traces.slice(-2)) {
+            assert.deepEqual(trace.seen.filter(c=>c[1]==='push-test.html').map(c=>c[0]),['nested','top-level']);
+        }
+    });
+    await standalone.close();
+    await frame.locator('nav a').first().click();
+    await home.locator('dialog[data-chat-letters]').waitFor({state:'detached'});
+    await appEval(home,a=>a.currentView='chat');
+    await home.locator('.island-input').waitFor();
+    assert.equal(await home.locator('.island-input').inputValue(),draft);
+    assert.equal(await home.evaluate(()=>performance.timeOrigin),original);
+    assert.deepEqual(await snapshot(),before);
+    await fs.writeFile(path.join(output,'maintenance-notification.json'),JSON.stringify(traces,null,2)+'\n');
+    await home.close();
+}
 
 (async()=>{
     await fs.mkdir(output,{recursive:true});temporary=await fs.mkdtemp(path.join(os.tmpdir(),'an-entry-'));
@@ -244,17 +377,33 @@ async function passed(label, fn) {await fn();cases.push(label);console.log('PASS
             await expectEventually(async()=>Math.abs(await scroller.evaluate(e=>e.scrollTop)-y)<2);
             assert(await home.evaluate(()=>document.querySelector('#local-opening').hasAttribute('data-skip')));
         });
-        await passed('🐟维护入口带目的地及返回标记，返回原支线、草稿、位置且跳过玄关',async()=>{
-            const y=await home.locator('.cottage-message-scroll').evaluate(e=>e.scrollTop);
-            await home.locator('a.island-button[href*="push-test"]').click();await home.waitForURL('**/push-test.html?**');let u=new URL(home.url());assert.equal(u.searchParams.get('entry'),'maintenance');assert(u.searchParams.has('an-return'));assert.equal(await home.evaluate(()=>JSON.parse(sessionStorage.an_residence_return_v1).current.scroll.find(s=>s.kind==='chat').top),y);
-            await home.getByRole('link',{name:'← 返回聊天'}).click();await waitForChat(home);await home.waitForFunction(()=>document.querySelector('.island-input').value==='合成草稿，后台后保留');
-            assert.equal(await appEval(home,a=>a.activeStoryBranchId),'long-side');await expectEventually(async()=>Math.abs(await home.locator('.cottage-message-scroll').evaluate(e=>e.scrollTop)-y)<2);
-            assert(await home.evaluate(()=>document.querySelector('#local-opening').hasAttribute('data-skip')));
+        await passed('主线移除鱼入口，机密室通信维护仍在，返回原支线和草稿',async()=>{
+            assert.equal(await home.locator('a.island-button[href*="push-test"]').count(),0);
+            const original = await home.evaluate(()=>performance.timeOrigin);
+            await appEval(home,a=>a.currentView='secret');
+            await home.locator('.settings-details summary').click();
+            await home.locator('[data-an-entry="maintenance"]').click();
+            const frame=home.frameLocator('dialog[data-chat-letters] iframe');
+            await frame.locator('#connect').waitFor();
+            assert.equal(await frame.locator('nav a').first().innerText(),'← 返回上一页');
+            await frame.locator('nav a').first().click();
+            await home.locator('dialog[data-chat-letters]').waitFor({state:'detached'});
+            assert.equal(await home.evaluate(()=>performance.timeOrigin),original);
+            assert.equal(await appEval(home,a=>a.activeStoryBranchId),'long-side');
+            assert.equal(await appEval(home,a=>a.userInput),'合成草稿，后台后保留');
+            await appEval(home,a=>a.currentView='chat');
         });
-        await passed('维护返回标记写入失败，有草稿可取消，确认后仍到维护，手动返回不重播',async()=>{
-            await home.evaluate(()=>{const save=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&&k==='an_residence_return_v1')throw Error('synthetic quota');return save.call(this,k,v);};});
-            const fish=home.locator('a.island-button[href*="push-test"]');await fish.click();await home.getByRole('button',{name:'取消',exact:true}).last().click();assert.equal(await home.locator('.island-input').inputValue(),'合成草稿，后台后保留');
-            await fish.click();await home.getByRole('button',{name:/^确定$|^确认$/}).last().click();await home.waitForURL('**/push-test.html?entry=maintenance');
+        await passed('无内嵌支持时，维护带返回标记恢复聊天，草稿写入失败可取消',async()=>{
+            await home.evaluate(()=>{HTMLDialogElement.prototype.showModal=undefined;});
+            await appEval(home,a=>{void a.openResidenceEntry('maintenance')});
+            await home.waitForURL('**/push-test.html?**');
+            const u=new URL(home.url());assert.equal(u.searchParams.get('entry'),'maintenance');assert(u.searchParams.has('an-return'));
+            await home.getByRole('link',{name:'← 返回聊天'}).click();await waitForChat(home);await home.waitForFunction(()=>document.querySelector('.island-input').value==='合成草稿，后台后保留');
+            assert.equal(await appEval(home,a=>a.activeStoryBranchId),'long-side');
+            assert(await home.evaluate(()=>document.querySelector('#local-opening').hasAttribute('data-skip')));
+            await home.evaluate(()=>{HTMLDialogElement.prototype.showModal=undefined;const save=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&&k==='an_residence_return_v1')throw Error('synthetic quota');return save.call(this,k,v);};});
+            await appEval(home,a=>{void a.openResidenceEntry('maintenance')});await home.getByRole('button',{name:'取消',exact:true}).last().click();assert.equal(await home.locator('.island-input').inputValue(),'合成草稿，后台后保留');
+            await appEval(home,a=>{void a.openResidenceEntry('maintenance')});await home.getByRole('button',{name:/^确定$|^确认$/}).last().click();await home.waitForURL('**/push-test.html?entry=maintenance');
             await home.getByRole('link',{name:/回小家/}).click();await waitForChat(home);assert(await home.evaluate(()=>document.querySelector('#local-opening').hasAttribute('data-skip')));
         });
         await home.close();
@@ -269,18 +418,38 @@ async function passed(label, fn) {await fn();cases.push(label);console.log('PASS
                 assert.equal(focus,'focus');assert.equal(u.origin+u.pathname,base+'push-test.html');assert.equal(u.searchParams.get('entry'),'notice');assert.equal(u.searchParams.has('notice'),data?.id?.length===36);
             }
         });
+        await passed('新图标直接主线，普通通知丢参只修复本次新开的窗口',async()=>{
+            const manifest=JSON.parse(await fs.readFile(path.join(root,'manifest.webmanifest'),'utf8'));
+            assert.equal(manifest.id,'./');assert.equal(manifest.scope,'./');assert.equal(manifest.start_url,'./index.html');
+            const p=await newPage();await go(p,manifest.start_url);await waitForChat(p);
+            assert.equal(await appEval(p,a=>a.activeStoryBranchId),'long-side');await p.close();
+            const hit=await fakeClick(null,'home-new');assert.equal(hit.length,2);assert.equal(hit[0],hit[1]);
+            const kept=await fakeClick(null,'home-running');assert.equal(kept.length,1);
+            const q=await newPage();await openMail(q,new URL(kept[0]).search);
+            assert(await q.locator('#notices').isVisible());assert(!await q.locator('#connect').isVisible());await q.close();
+        });
+        await passed('旧图标脚本延迟 1250 毫秒时不显示测试界面',async()=>{
+            const p=await newPage();
+            await p.route('**/pwa-entry.js*',async r=>{await new Promise(ok=>setTimeout(ok,1250));await r.continue()});
+            await go(p,'push-test.html');
+            await p.locator('main').waitFor({state:'attached'});await p.waitForTimeout(940);
+            assert(!await p.locator('#connect').isVisible());
+            assert(!await p.locator('header').isVisible());
+            assert(!await p.getByText(/PHASE 01/).count());
+            await p.waitForURL('**/index.html');await p.close();
+        });
         await passed('两封同时待确认的来信独立确认；被剥离参数的点击跨真实 Worker 停止与重启仍留在来信',async()=>{
             const [one]=await fakeClick(null,'bare');const [two]=await fakeClick(null,'null');
             const p=await newPage();await openMail(p,new URL(one).search);await p.close();
             await stopWorker(seed);
-            const bare=await newPage();await openMail(bare);assert.equal(await bare.locator('nav a').innerText(),'← 回小家');await bare.close();
+            const bare=await newPage();await openMail(bare);assert.equal(await bare.locator('nav a').first().innerText(),'← 回小家');await bare.close();
             const land=await newPage();await openMail(land,new URL(two).search);await land.close();
             const fresh=await newPage();await go(fresh,'push-test.html');await fresh.waitForURL('**/index.html');await fresh.close();
         });
         await passed('仅点原手动回小家才确认不明确的投递，下次独立冷启动可以直达',async()=>{
             worker=context.serviceWorkers().at(-1);
             await fakeClick({},'null');
-            const p=await newPage();await openMail(p);await p.locator('nav a').click();await p.waitForURL('**/index.html');await p.close();
+            const p=await newPage();await openMail(p);await p.locator('nav a').first().click();await p.waitForURL('**/index.html');await p.close();
             const cold=await newPage();await go(cold,'push-test.html');await cold.waitForURL('**/index.html');await cold.close();
         });
         await passed('分流核对超时或期间进入后台，迟到的肯定答复也不抢走页面',async()=>{
@@ -300,7 +469,7 @@ async function passed(label, fn) {await fn();cases.push(label);console.log('PASS
                     };
                 },{hide});
                 await openMail(p);await p.waitForFunction(()=>window.lateAnswer===true);
-                assert(p.url().endsWith('/push-test.html'));await p.close();
+                assert(p.url().endsWith('/push-test.html'));assert(!await p.locator('#connect').isVisible());await p.close();
             }
         });
         await passed('直达路径恢复门禁优先，中断标记存在时进入原恢复页',async()=>{
@@ -311,7 +480,7 @@ async function passed(label, fn) {await fn();cases.push(label);console.log('PASS
         await passed('投递记录无法写入时拒绝有歧义的冷开；已有明确来信窗口可聚焦，原手动链接可用',async()=>{
             assert.deepEqual(await fakeClick(null,'null',false,true),[]);
             assert.deepEqual(await fakeClick(null,'null',true,true),['focus']);
-            const p=await newPage();await openMail(p);await p.locator('nav a').click();await p.waitForURL('**/index.html');await p.close();
+            const p=await newPage();await openMail(p);await p.locator('nav a').first().click();await p.waitForURL('**/index.html');await p.close();
         });
         await passed('新 Worker 控制且有另一个版本 waiting 时仍保留手动入口',async()=>{
             const kept=await newPage();await openMail(kept,'?entry=maintenance');
@@ -324,6 +493,7 @@ async function passed(label, fn) {await fn();cases.push(label);console.log('PASS
         assert.deepEqual(await snapshot(),before);assert(!observed.some(e=>['subscribe','unsubscribe'].includes(e.op)));
         cases.push('2040 条合成聊天原文、记忆、视频内容与设备凭证前后相同；无订阅或退订');
     });
+    await inContext(checkEmbeddedMaintenance);
     assert.deepEqual(errors,[]);
     await fs.writeFile(path.join(output,'entry-regression.json'),JSON.stringify({baseline:'c169321',cases,passed:cases.length,errors,realBrowserWorker:true,realPush:false,physicalIPhone:false},null,2)+'\n');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{server.close();if(temporary)await fs.rm(temporary,{recursive:true,force:true});});
