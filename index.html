@@ -901,18 +901,21 @@
 
                                         <div v-if="msg.isEditing_Message"
                                             class="relative z-10 animate-fade-in w-full p-3 md:p-4">
-                                            <textarea v-model="msg.editMessageContent"
+                                            <textarea v-model="msg.editMessageContent" :disabled="savingEdit === msg"
                                                 :style="{ height: (msg.editMessageHeight || 160) + 'px' }"
                                                 class="w-full min-h-[88px] max-h-[70vh] p-3 text-sm text-gray-700 bg-white/50 backdrop-blur-md rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-primary-400 focus:bg-white transition-all shadow-inner resize-y custom-scrollbar"
                                                 placeholder="编辑消息..."></textarea>
+                                            <p v-if="failedEdits.has(msg)" data-edit-unsaved role="alert" class="mt-2 text-xs leading-relaxed text-[#93445e]">
+                                                修改还没保存，可以在这里重试。离开前请先复制这段文字。
+                                            </p>
                                             <div class="flex justify-end space-x-2 mt-3">
-                                                <button @click="cancelEditMessage(index)"
+                                                <button @click="cancelEditMessage(index)" :disabled="savingEdit === msg"
                                                     class="px-4 py-1.5 text-xs font-bold text-gray-500 bg-white/80 hover:bg-white border border-gray-200 rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-gray-200">
                                                     取消
                                                 </button>
-                                                <button @click="saveEditMessage(index)"
+                                                <button @click="saveEditMessage(index)" :disabled="!!savingEdit"
                                                     class="px-4 py-1.5 text-xs font-bold text-white bg-primary-500 hover:bg-primary-600 rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-primary-500">
-                                                    保存
+                                                    {{ savingEdit === msg ? '保存中…' : failedEdits.has(msg) ? '重新保存' : '保存' }}
                                                 </button>
                                             </div>
                                         </div>
@@ -3026,7 +3029,7 @@
                                             : memory.displayTurnStart + '-' + memory.displayTurnEnd }} 轮</span>
                                         <span class="memory-item__chars" title="双方正文合计与下方摘要各自的字数">原文 {{ Number(memory.originalChars || 0).toLocaleString() }} · 摘要 <b>{{ memory.summaryChars.toLocaleString() }}</b> 字</span>
                                         <button v-if="!memory.chantSource" type="button" @click="retryClassicMemory(memory)"
-                                            :disabled="Boolean(retryingClassicMemoryId) || isActiveBatchExtracting"
+                                            :disabled="!!savingEdit || Boolean(retryingClassicMemoryId) || isActiveBatchExtracting"
                                             class="memory-item__retry"
                                             :title="retryingClassicMemoryId === memory.id ? '正在重新生成' : '重新生成这条总结'"
                                             :aria-label="retryingClassicMemoryId === memory.id ? '正在重新生成' : '重新生成这条总结'">

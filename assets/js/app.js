@@ -935,6 +935,8 @@ const app = createApp({
         const switchingCharacterIndex = ref(-1);
 
         const chatHistory = ref([]);
+        const savingEdit = ref(null);
+        const failedEdits = reactive(new WeakSet());
         const CHAT_RENDER_INITIAL_LIMIT = 20;
         const CHAT_RENDER_BATCH_SIZE = 10;
         const chatRenderLimit = ref(CHAT_RENDER_INITIAL_LIMIT);
@@ -1662,9 +1664,12 @@ const app = createApp({
             showToast(message, 'error', 5000);
         };
 
-        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value, together = false) => {
+        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value, together = false, edit = null) => {
             const token = boundChat;
-            const current = () => !clearingChat && ownsChat(token, storyScopeId, history);
+            const current = () => !clearingChat && ownsChat(token, storyScopeId, history) && (!edit || edit.current());
+            // A concurrent save must take its snapshot *after* the staged edit settles.
+            if (token?.editCommit) return token.editCommit.then(() =>
+                current() && saveChatHistoryNow(storyScopeId, history, together, edit));
             if (!current() || (together && !_classicMemoriesLoaded)) return Promise.resolve(false);
             if (chatHistorySaveTimer) {
                 clearTimeout(chatHistorySaveTimer);
@@ -1674,32 +1679,46 @@ const app = createApp({
 
             try {
                 const historyToSave = cloneForStorage(history);
-                const memories = together ? cloneForStorage(globalThis.ChantConnection && globalThis.ChantHistory
+                // Editor controls and unsaved text belong only to the current page.
+                for (const row of historyToSave) if (row?.isEditing_Message) clearMessageEditState(row);
+                let memories = together ? cloneForStorage(globalThis.ChantConnection && globalThis.ChantHistory
                     ? ChantHistory.prune(classicMemories.value) : classicMemories.value) : null;
                 const saveTask = async () => {
-                    let lastError = null;
+                    if (edit) {
+                        if (!current()) return false;
+                        try { memories = await edit.prepare(historyToSave, memories); }
+                        catch (error) { notifyChatSaveFailure(error); return false; }
+                    }
                     for (let attempt = 1; attempt <= 3; attempt++) {
                         try {
                             if (!getMainDb()) await initDB();
                             if (!current()) return false;
                             if (together) await RPHubStorage.commitConversation(storyScopeId, historyToSave, memories, current, false, token.removed);
                             else await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, current, reconcileLetters:token.removed });
-                            if (current() && (historyToSave.length || token.removed)) {
-                                token.removed = false;
-                                await afterChatCommit(storyScopeId, historyToSave);
-                            }
-                            return true;
+                            break;
                         } catch (error) {
-                            lastError = error;
-                            if (attempt === 3 || !isRetryableChatStorageError(error)) break;
+                            if (attempt === 3 || !isRetryableChatStorageError(error)) {
+                                notifyChatSaveFailure(error);
+                                return false;
+                            }
                             await new Promise(resolve => setTimeout(resolve, attempt * 250));
                         }
                     }
-                    notifyChatSaveFailure(lastError);
-                    return false;
+                    // A post-commit update must never cause another database attempt.
+                    if (current() && (historyToSave.length || token.removed)) {
+                        if (edit) edit.publish(historyToSave, memories);
+                        token.removed = false;
+                        await afterChatCommit(storyScopeId, historyToSave);
+                    }
+                    return true;
                 };
 
                 chatHistorySaveQueue = chatHistorySaveQueue.then(saveTask, saveTask);
+                if (edit) {
+                    token.editCommit = chatHistorySaveQueue;
+                    const release = () => { delete token.editCommit; };
+                    token.editCommit.then(release, release);
+                }
                 return chatHistorySaveQueue;
             } catch (error) {
                 notifyChatSaveFailure(error);
@@ -1737,6 +1756,7 @@ const app = createApp({
         ) => {
             const token = boundChat;
             const current = () => !clearingChat && ownsChat(token, storyScopeId) && _classicMemoriesLoaded && memorySource === classicMemories.value;
+            if (token?.editCommit) await token.editCommit;
             if (!current()) return false;
             if (!getMainDb()) await initDB();
             const snapshot = globalThis.ChantConnection && globalThis.ChantHistory ? ChantHistory.prune(memorySource) : memorySource;
@@ -4077,6 +4097,7 @@ const app = createApp({
         };
 
         const sendMessage = async () => {
+            if (savingEdit.value) { showToast('正在保存修改，请稍后再发送。', 'info'); return; }
             if (!ownsChat(boundChat) || clearingChat || storyBranchSwitching.value ||
                 switchingCharacterIndex.value !== -1 || RPHubStorage.writesArePaused()) return;
             if ((!userInput.value.trim() && pendingChatImages.value.length === 0 && !pendingCardInteraction.value) || isConversationBusy.value || pendingChatImageReadCount.value > 0) return;
@@ -4135,7 +4156,7 @@ const app = createApp({
             const token = boundChat;
             const count = token?.history.length;
             const last = token?.history.at(-1);
-            const current = () => ownsChat(token) && !RPHubStorage.writesArePaused() && token.history.length === count && token.history.at(-1) === last &&
+            const current = () => !savingEdit.value && ownsChat(token) && !RPHubStorage.writesArePaused() && token.history.length === count && token.history.at(-1) === last &&
                 !storyBranchSwitching.value &&
                 switchingCharacterIndex.value === -1 && !isConversationBusy.value;
             if (!current() || clearingChat) return;
@@ -4218,6 +4239,7 @@ const app = createApp({
 
         const editMessage = (index) => {
             const msg = chatHistory.value[index];
+            if (msg?.isEditing_Message) return;
             if (msg) {
                 const messageEl = chatContainer.value?.querySelector(`[data-chat-index="${index}"] .message-content-wrapper`);
                 const messageHeight = messageEl?.getBoundingClientRect?.().height || 0;
@@ -4243,50 +4265,83 @@ const app = createApp({
         };
 
         const saveEditMessage = async (index) => {
-            if (!ownsChat(boundChat) || clearingChat || storyBranchSwitching.value ||
-                switchingCharacterIndex.value !== -1 || RPHubStorage.writesArePaused()) return;
+            const token = boundChat;
             const msg = chatHistory.value[index];
-            if (msg) {
-                const contentChanged = String(msg.editMessageContent || '') !== String(msg.originalEditMessageContent || '');
-                if (!contentChanged) {
-                    clearMessageEditState(msg);
-                    await saveChatHistoryNow();
-                    showToast('消息未改动', 'success');
-                    return;
-                }
-                let finalContent = msg.editMessageContent;
-                if (msg.originalUiTemplateUpdate) {
-                    finalContent = finalContent.trimEnd() + '\n\n' + msg.originalUiTemplateUpdate;
-                }
-                if (msg.originalCot) {
-                    finalContent = msg.originalCot + '\n\n' + finalContent;
-                }
-                if(globalThis.ChantLab?.enabled && ChantLab.owner()===currentCharacter.value?.uuid && activeStoryBranchId.value==='main')
-                    ChantArchive.beforeEdit(chatHistory.value,index);
-                msg.content = finalContent;
-                invalidateWorldEdit(msg);
-                delete msg.styleFilterHits;
-                openStyleFilterMessageKey.value = '';
-                clearMessageEditState(msg);
-                abortConversationBackgroundWork();
-                const snapshot = await ensureConversationMessageIds();
-                const affectedTurn = snapshot.turns.find(turnInfo =>
-                    turnInfo.sourceIndexes.includes(index)
-                )?.turn || null;
-                syncMemoryConversationBindings(snapshot, { backfill: true });
-                await removeClassicMemoriesForConversationTurn(snapshot, affectedTurn);
-                if (!await saveConversationMutationNow()) return;
-                await saveMemorySettingsNow();
-                if (affectedTurn && memorySettings.enabled) {
-                    nextTick(startAutomaticMemoryPatrol);
-                }
-                showToast('消息已保存', 'success');
+            if (!msg?.isEditing_Message || savingEdit.value || !ownsChat(token) || clearingChat ||
+                storyBranchSwitching.value || switchingCharacterIndex.value !== -1) return;
+            if (!_classicMemoriesLoaded || RPHubStorage.writesArePaused() || isConversationBusy.value || retryingClassicMemoryId.value) {
+                failedEdits.add(msg);
+                showToast('请等当前操作结束后再保存。', 'warning');
+                return;
             }
+            const draft = String(msg.editMessageContent ?? '');
+            if (draft === String(msg.originalEditMessageContent ?? '')) {
+                failedEdits.delete(msg);
+                clearMessageEditState(msg);
+                showToast('消息未改动', 'info');
+                return;
+            }
+
+            const history = token.history, source = classicMemories.value;
+            const original = msg.content, count = history.length;
+            const sameMessage = () => ownsChat(token) && history[index] === msg;
+            let affectedTurn = null;
+            savingEdit.value = msg;
+            try {
+                abortConversationBackgroundWork();
+                const saved = await saveChatHistoryNow(token.scope, history, true, {
+                    current: () => sameMessage() && history.length === count && msg.content === original && msg.isEditing_Message &&
+                        msg.editMessageContent === draft && classicMemories.value === source && _classicMemoriesLoaded,
+                    async prepare(rows, memories) {
+                        // Work only on detached copies, including legacy IDs and compressed children.
+                        const staged = rows[index];
+                        staged.content = draft;
+                        if (msg.originalUiTemplateUpdate) staged.content = draft.trimEnd() + '\n\n' + msg.originalUiTemplateUpdate;
+                        if (msg.originalCot) staged.content = msg.originalCot + '\n\n' + staged.content;
+                        invalidateWorldEdit(staged, false);
+                        delete staged.styleFilterHits;
+                        const snapshot = await ensureConversationMessageIds(rows);
+                        affectedTurn = snapshot.turns.find(t => t.sourceIndexes.includes(index))?.turn || null;
+                        syncMemoryConversationBindings(snapshot, { backfill: true, memories, rows });
+                        return memoriesWithoutTurn(snapshot, affectedTurn, memories, rows);
+                    },
+                    publish(rows, memories) {
+                        // The original pair is still visible here. Archive reconciliation follows publication.
+                        try {
+                            if (globalThis.ChantLab?.enabled && ChantLab.owner() === currentCharacter.value?.uuid &&
+                                activeStoryBranchId.value === 'main') ChantArchive.beforeEdit(history, index);
+                        } catch { showToast('微信档案需要核对，请从原消息补存。', 'warning'); }
+                        rows.forEach((row, i) => { if (row?.id && !history[i]?.id) history[i].id = row.id; });
+                        msg.content = rows[index].content;
+                        invalidateWorldEdit(msg);
+                        delete msg.styleFilterHits;
+                        openStyleFilterMessageKey.value = '';
+                        classicMemories.value = memories.map(markRuntimeRaw);
+                        clearMessageEditState(msg);
+                        failedEdits.delete(msg);
+                    }
+                });
+                if (!sameMessage()) return;
+                if (!saved) { failedEdits.add(msg); return; }
+            } finally {
+                savingEdit.value = null;
+            }
+            try { await saveMemorySettingsNow(); }
+            catch {
+                if (sameMessage()) showToast('消息已保存，记忆设置未能保存，请稍后核对。', 'warning');
+                return;
+            }
+            if (!sameMessage()) return;
+            if (affectedTurn && memorySettings.enabled) nextTick(() => {
+                if (sameMessage()) startAutomaticMemoryPatrol();
+            });
+            showToast('消息已保存', 'success');
         };
 
         const cancelEditMessage = (index) => {
             const msg = chatHistory.value[index];
-            if (msg) {
+            if (msg && savingEdit.value !== msg) {
+                failedEdits.delete(msg);
                 clearMessageEditState(msg);
             }
         };
@@ -4493,21 +4548,20 @@ const app = createApp({
 
 
 
-        const filterClassicMemoriesAsync = async (keepMemory) => {
-            const source = classicMemories.value;
+        const filterClassicMemoriesAsync = async (source, keepMemory) => {
             const kept = [];
             for (let i = 0; i < source.length; i++) {
                 if (keepMemory(source[i], i)) kept.push(source[i]);
                 if (i > 0 && i % 512 === 0) await yieldToUi();
             }
-            classicMemories.value = kept;
+            return kept;
         };
 
-        const removeClassicMemoriesForConversationTurn = async (snapshot, turn) => {
-            if (!Number.isFinite(turn) || turn <= 0) return;
+        const memoriesWithoutTurn = async (snapshot, turn, memories, rows) => {
+            if (!Number.isFinite(turn) || turn <= 0) return memories;
             const turnInfo = snapshot.turns.find(item => item.turn === turn);
-            const assistantIds = new Set(getClassicTurnSourceIds(turnInfo, 'assistant'));
-            classicMemories.value = classicMemories.value.flatMap(memory => {
+            const assistantIds = new Set(getClassicTurnSourceIds(turnInfo, 'assistant', rows));
+            const expanded = memories.flatMap(memory => {
                 if (memory.chantSource || !isSecondaryClassicMemory(memory)) return [memory];
                 const range = getClassicMemoryTurnRange(memory);
                 const matchesSource = (memory.sourceAssistantIds || []).some(id => assistantIds.has(id));
@@ -4515,26 +4569,32 @@ const app = createApp({
                     ? getSecondaryClassicSourceMemories(memory)
                     : [memory];
             });
-            return filterClassicMemoriesAsync(memory => {
+            return filterClassicMemoriesAsync(expanded, memory => {
                 const memoryIds = memory.sourceAssistantIds || [];
                 const matchesSource = memoryIds.some(id => assistantIds.has(id));
                 return memory.chantSource || (!matchesSource && Number(memory.turn) !== turn);
             });
         };
 
-        const syncMemoryConversationBindings = (snapshot, { backfill = false } = {}) => {
+        const removeClassicMemoriesForConversationTurn = async (snapshot, turn) => {
+            const token = boundChat, source = classicMemories.value;
+            const kept = await memoriesWithoutTurn(snapshot, turn, source, chatHistory.value);
+            if (ownsChat(token) && source === classicMemories.value) classicMemories.value = kept;
+        };
+
+        const syncMemoryConversationBindings = (snapshot, { backfill = false, memories = classicMemories.value, rows = chatHistory.value } = {}) => {
             const turns = snapshot.turns;
             const turnByMessageId = new Map();
             const sourcesByTurn = new Map();
             turns.forEach(turnInfo => {
-                const userIds = getClassicTurnSourceIds(turnInfo, 'user');
-                const assistantIds = getClassicTurnSourceIds(turnInfo, 'assistant');
+                const userIds = getClassicTurnSourceIds(turnInfo, 'user', rows);
+                const assistantIds = getClassicTurnSourceIds(turnInfo, 'assistant', rows);
                 const messageIds = [...new Set([...userIds, ...assistantIds])];
                 sourcesByTurn.set(Number(turnInfo.turn), { userIds, assistantIds });
                 messageIds.forEach(id => turnByMessageId.set(id, Number(turnInfo.turn)));
             });
 
-            classicMemories.value.flatMap(memory => [memory, ...(memory.sourceMemories || [])]).forEach(memory => {
+            memories.flatMap(memory => [memory, ...(memory.sourceMemories || [])]).forEach(memory => {
                 if (backfill && !(memory.sourceUserIds || []).length && !(memory.sourceAssistantIds || []).length) {
                     const sources = sourcesByTurn.get(Number(memory.turn));
                     if (sources) {
@@ -4581,7 +4641,7 @@ const app = createApp({
                 ? '确定要删除该轮次吗？该轮的相关项也将一并删除。'
                 : '确定要删除这条 AI 消息吗？该轮的相关项也将一并删除。';
             const token = boundChat;
-            const sameTarget = () => ownsChat(token) && canDeleteMessage(index) && chatHistory.value[index] === targetMessage &&
+            const sameTarget = () => !savingEdit.value && ownsChat(token) && canDeleteMessage(index) && chatHistory.value[index] === targetMessage &&
                 !clearingChat && !storyBranchSwitching.value && switchingCharacterIndex.value === -1;
             confirmAction(message, async () => {
                 if (!sameTarget()) return;
@@ -4624,7 +4684,7 @@ const app = createApp({
         };
 
         const regenerateMessage = async (index) => {
-            if (isConversationBusy.value) return;
+            if (savingEdit.value || isConversationBusy.value) return;
 
             const startTime = Date.now(); // Record click time
             const startRegenerationStatus = () => {
@@ -4650,7 +4710,7 @@ const app = createApp({
             } else {
                 // 如果是 AI 消息，删除它（及之后）然后重新生成
                 const token = boundChat;
-                const sameTarget = () => ownsChat(token) && chatHistory.value[index] === msg &&
+                const sameTarget = () => !savingEdit.value && ownsChat(token) && chatHistory.value[index] === msg &&
                     !clearingChat && !storyBranchSwitching.value && switchingCharacterIndex.value === -1;
                 confirmAction('确定要重新生成这条消息吗？该楼层的记忆将被清除。', async () => {
                     if (!sameTarget()) return;
@@ -4792,8 +4852,8 @@ const app = createApp({
             followParents=new WeakMap();
             referenceChoice.value=null;
         }
-        function invalidateWorldEdit(message) {
-            resetWorldSession();
+        function invalidateWorldEdit(message, reset = true) {
+            if (reset) resetWorldSession();
             if(message.worldDiscussion || message.worldRecallSources?.length)message.discussionEdited=true;
             delete message.discussionOrigin;
             delete message.worldRecallReceiptVersion;
@@ -6393,28 +6453,28 @@ const app = createApp({
             .map(source => appendMessageImageDescriptions(source, visibleMemoryText(source)))
             .filter(Boolean).join('\n\n');
 
-        const getClassicTurnSourceIds = (turnInfo, role) => {
+        const getClassicTurnSourceIds = (turnInfo, role, rows = chatHistory.value) => {
             const sourceIndexes = turnInfo?.[role]?._sourceIndexes || [];
             return sourceIndexes
-                .map(index => chatHistory.value[index])
+                .map(index => rows[index])
                 .filter(message => message?.role === role && message.id)
                 .map(message => message.id);
         };
 
-        const ensureConversationMessageIds = async () => {
-            const snapshot = buildConversationTurnSnapshot(chatHistory.value, { includeSystem: false });
+        const ensureConversationMessageIds = async (rows = chatHistory.value) => {
+            const snapshot = buildConversationTurnSnapshot(rows, { includeSystem: false });
             let changed = false;
             snapshot.turns.forEach(turnInfo => {
                 turnInfo.sourceIndexes.forEach(index => {
-                    const message = chatHistory.value[index];
+                    const message = rows[index];
                     if (!message || !['user', 'assistant'].includes(message.role) || message.id) return;
                     message.id = generateUUID();
                     changed = true;
                 });
             });
-            if (changed) await saveChatHistoryNow();
+            if (changed && rows === chatHistory.value) await saveChatHistoryNow();
             return changed
-                ? buildConversationTurnSnapshot(chatHistory.value, { includeSystem: false })
+                ? buildConversationTurnSnapshot(rows, { includeSystem: false })
                 : snapshot;
         };
 
@@ -8692,6 +8752,7 @@ const app = createApp({
         };
 
         const startClassicBatchMemoryExtraction = async (options = {}) => {
+            if (boundChat?.editCommit) return;
             const { manual = true } = options;
             if (isClassicBatchExtracting.value) return;
             memoryBackfillProgress.value = { status: 'running', message: '正在检查待补录记忆…', phase: '', stages: [] };
@@ -11758,7 +11819,7 @@ const app = createApp({
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
-            editMessage, saveEditMessage, cancelEditMessage,
+            editMessage, saveEditMessage, cancelEditMessage, savingEdit, failedEdits,
             createNewCharacter, editCharacter, saveCharacter, deleteCharacter, selectCharacter, toggleCharacterFavorite, isCharacterFavorite,
             currentUiTemplates, activeUiTemplates, uiTemplateUpdateStatus, createUiTemplate, editUiTemplate, saveUiTemplate, deleteUiTemplate, importUiTemplates, updateUiTemplatesFromChat, renderEditingUiTemplatePreview, handleUiTemplateClick,
             isBatchDeleteMode, isNavigationOpen, selectedCharacterIndices, toggleBatchDeleteMode, toggleCharacterSelection, batchDeleteCharacters,
