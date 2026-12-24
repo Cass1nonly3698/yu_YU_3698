@@ -110,6 +110,11 @@ async function transact(op,scope,live,row){
         });
     }finally{db.close()}
 }
+// Reserve the order of clear/start at admission, before a slow panel read or key derivation.
+// No scope identifiers in lock names. IndexedDB still serializes transactions without Web Locks.
+async function control(fn){
+    return navigator.locks?.request ? navigator.locks.request(DB+'-control',fn) : fn();
+}
 function mount(getScope){
     let hide=()=>{}, active=null,queue=Promise.resolve(),failed=false,epoch=0,timer;
     const tasks=new WeakMap(), association=new Map();
@@ -128,27 +133,51 @@ function mount(getScope){
     sweep();
     window.addEventListener('pagehide',()=>{pause();hide()});
     window.addEventListener('pageshow',sweep);
+    const clearing=new Map(), clearErrors=new Set();
+    function state(){
+        const tag=JSON.stringify(getScope());
+        if(clearing.has(tag))return 'clearing';
+        if(clearErrors.has(tag))return 'clear-failed';
+        return failed?'failed':active?'on':'off';
+    }
     async function command(op){
-        if(op==='pause'||op==='clear'||op==='start')pause();
-        const pin=epoch,scope=getScope();
-        return job(async()=>{
-            try{
+        // The tag lives only in this mount. The database still sees just the original partition key.
+        const scope=[...getScope()],tag=JSON.stringify(scope),pending=clearing.get(tag);
+        if(op==='clear'){
+            if(pending)return pending;
+            pause();
+            // An accepted deletion outlives its view. No epoch checks, re-targeting or post-delete
+            // reads: only the commit of the rows + era transaction can acknowledge this request.
+            const task=control(async()=>transact('clear',await partition(...scope))).then(()=>{
+                clearErrors.delete(tag);
+                if(tag===JSON.stringify(getScope()))failed=false;
+                return true;
+            },()=>{
+                clearErrors.add(tag);
+                return false;
+            }).finally(()=>clearing.delete(tag));
+            clearing.set(tag,task);
+            return task;
+        }
+        if(op==='start'&&(pending||clearErrors.has(tag)))return [];
+        if(op==='pause'||op==='start')pause();
+        const pin=epoch,match=()=>pin===epoch&&scope.every((x,i)=>getScope()[i]===x);
+        try{
+            if(op==='start')await control(async()=>{
                 const key=await partition(...scope);
-                const match=()=>pin===epoch&&scope.every((x,i)=>getScope()[i]===x);
+                if(!match())return;
+                const era=crypto.getRandomValues(new Uint32Array(4)).join('.');
+                await transact('begin',key,match,era);
+                if(match()){active={key,scope,era,editions:new Map(),next:0};failed=false}
+            });
+            return await job(async()=>{
+                if(pending)await pending;
                 if(!match())return [];
                 if(op==='read'&&indexedDB.databases&&!(await indexedDB.databases()).some(x=>x.name===DB))return [];
-                if(op==='clear')await transact('clear',key);
-                if(op==='start'){
-                    const era=crypto.getRandomValues(new Uint32Array(4)).join('.');
-                    await transact('begin',key,match,era);
-                    if(match()){active={key,scope,era,editions:new Map(),next:0};failed=false}
-                }
-                const list=await transact('read',key);
-                if(!match())return [];
-                if(op==='clear')failed=false;
-                return list;
-            }catch{if(pin===epoch){pause();failed=true}return []}
-        });
+                const list=await transact('read',await partition(...scope));
+                return match()?list:[];
+            });
+        }catch{if(match()){pause();failed=true}return []}
     }
     function store(r){
         const s=r.session;
@@ -286,7 +315,7 @@ function mount(getScope){
             },s)
         };
     }
-    const api={pause:()=>{pause();hide()},command,state:()=>failed?'failed':active?'on':'off',
+    const api={pause:()=>{pause();hide()},command,state,
         show:()=>{hide();hide=openPanel(api)},
         frame:(...a)=>guarded(()=>frame(...a)),tool:(...a)=>guarded(()=>tool(...a)),ticket:()=>guarded(ticket)};
     return api;
@@ -318,6 +347,8 @@ function openPanel(api) {
     aside p,aside h2,aside strong{position:relative;max-width:64%}aside strong{color:#92516b;font-size:12px}
     aside p{font-size:13px;color:#63565d}
     footer{margin:9px 0;justify-content:space-between;font-size:14px}footer button:first-child{background:#f5e3e9;padding:10px 14px}
+    footer button:disabled{opacity:.48;cursor:default}
+    #clear-note:empty{display:none}
     select{width:100%;margin:5px 0 0;padding:9px 13px;background:white;border:1px solid #e9e0e4;color:var(--ink)}
     nav{gap:3px;flex-wrap:wrap;margin:8px 0}nav button{flex:1;padding:6px;min-width:62px;font-size:14px}
     article{margin-top:9px;background:white;border:1px solid var(--line);border-radius:16px;padding:0 15px}
@@ -377,7 +408,7 @@ function openPanel(api) {
     <button aria-label="关闭">×</button></header>
     <aside><svg preserveAspectRatio="xMaxYMax slice" viewBox="0 0 170 160"><use href="#beacon"/></svg>
     <strong></strong><h2></h2><p></p></aside>
-    <footer></footer><div id="rounds"></div><nav aria-label="切换请求包"></nav><div id="body"></div>
+    <footer></footer><p id="clear-note" role="status" aria-live="polite"></p><div id="rounds"></div><nav aria-label="切换请求包"></nav><div id="body"></div>
     <p class="tip" id="legend">只看开启后的记录。切换角色或分支、重开页面会暂停。全机最多 100 轮，保留 7 天。</p></main>`;
     const $=q=>root.querySelector(q);
     function add(el,tag,label,css){
@@ -407,6 +438,10 @@ function openPanel(api) {
         $('aside strong').textContent=api.state()==='failed'?'记录不可用':on?'正在观察 · 当前分支':'观察已暂停';
         $('aside h2').textContent=p?'第 '+(part+1)+' 包 · '+phase[p.phase]:'跟一条记忆走走';
         $('aside p').textContent=p?'能核对带了哪些来源，无法确认细节是否还在。':'只记来源和包序，不留聊天内容。';
+        if(api.state()==='clear-failed'){
+            $('aside strong').textContent='清空未完成';
+            if(!p)return;
+        }
         if(api.state()==='failed')add(rootBox,'p','本机记录暂时不可用，聊天不受影响。请稍后重新开启。','warn');
         if(!p){add(rootBox,'p',on?'还没观察到请求。聊过后，点更新看看。':'开灯后，从下一轮开始记录。','tip');return}
         if(r.packets.length>1)r.packets.forEach((x,i)=>{
@@ -472,17 +507,39 @@ function openPanel(api) {
         more(wire(),'核对各来源版本',p.paths.map(x=>names[x.type]+' '+version(x)+' · '+(x.check==='full'?'已核对':'未知')));
         add(rootBox,'p','包序以准备发送时为准。不能证明对方已收到、理解或采用。M 是记忆编号，V 仅区分本次开灯看到的记录版本。','tip');
     }
-    async function refresh(op){
-        const pin=++serial;
-        const next=await api.command(op);
-        if(pin!==serial||!dialog.open)return;
-        records=next;view=0;part=0;
-        const bar=$('footer'),picker=$('#rounds');
-        bar.replaceChildren();picker.replaceChildren();
+    function controls(bar){
+        bar.replaceChildren();
         const on=api.state()==='on';
-        button(bar,on?'暂停观察':'开启观察',()=>refresh(on?'pause':'start'));
+        button(bar,on?'暂停观察':'开启观察',()=>refresh(on?'pause':'start')).disabled=api.state()==='clear-failed';
         button(bar,'更新',()=>refresh('read'));
         button(bar,'清空本分支',()=>refresh('clear'));
+    }
+    async function refresh(op){
+        const pin=++serial;
+        const bar=$('footer'),picker=$('#rounds'),note=$('#clear-note');
+        const result=api.command(op);
+        note.textContent='';
+        if(api.state()==='clearing'){
+            records=[];picker.replaceChildren();$('nav').replaceChildren();$('#body').replaceChildren();
+            controls(bar);
+            for(const b of bar.querySelectorAll('button'))b.disabled=true;
+            $('aside strong').textContent='观察已暂停';
+            $('aside h2').textContent='正在清空…';
+            $('aside p').textContent='只清理本分支的观察记录。';
+            note.className='tip';note.textContent='清空完成前无法开启观察。';
+        }
+        const next=await result;
+        if(pin!==serial||!dialog.open)return;
+        records=op==='clear'?[]:next;view=0;part=0;
+        note.textContent='';
+        if(api.state()==='clear-failed'){
+            note.className='warn';
+            note.textContent='清空未完成，原记录可能还在。请再点「清空本分支」重试。';
+        }else if(op==='clear'&&next===true){
+            note.className='good';note.textContent='本分支的观察记录已清空。';
+        }
+        picker.replaceChildren();
+        controls(bar);
         if(records.length){
             const menu=add(picker,'select');menu.setAttribute('aria-label','选择观察轮次');
             records.forEach((r,i)=>menu.add(new Option((i?'往前 '+i+' 轮':'最新一轮')+' · '+r.packets.length+' 包',i)));
