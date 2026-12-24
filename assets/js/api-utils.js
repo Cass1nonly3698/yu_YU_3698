@@ -94,6 +94,9 @@
             if (controller.signal.aborted) throw new DOMException('Cancelled','AbortError');
             const body = options.body===undefined ? undefined : JSON.stringify(options.body);
             options.onDispatch?.();
+            if (options.observeReady) {
+                try { options.observeReady(options.body.messages, options.lightAttempt); } catch {}
+            }
             const response = await fetch(options.url, {
                 method: options.body === undefined ? 'GET' : 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
@@ -329,7 +332,7 @@
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
             const mapped = options.mapRequestMessages?.(options.messages, attempt, tools);
             const messages = (mapped?.then ? await mapped : mapped) ?? options.messages;
-            return await withApiResponse({ ...options, onHttpStatus: status => { httpStatus = status; options.mailbox?.http(status); }, onErrorResponse: text => {
+            return await withApiResponse({ ...options, lightAttempt: attempt, onHttpStatus: status => { httpStatus = status; options.mailbox?.http(status); }, onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
             }, body: {
                 model: options.model, messages, temperature: options.temperature,

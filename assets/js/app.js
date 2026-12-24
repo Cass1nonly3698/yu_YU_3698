@@ -1763,6 +1763,14 @@ const app = createApp({
             return setScopedStoredValue('classic_memories', storyScopeId, cloneForStorage(snapshot), { clone: false, current });
         };
 
+        const observedMemorySave = async (ticket,...args) => {
+            try {
+                const result=await saveClassicMemoriesNow(...args);
+                ticket?.end(result===true ? true : null);
+                return result;
+            } catch(error) {ticket?.end(false);throw error}
+        };
+
         const saveCharactersNow = async () => {
             if (!getMainDb()) await initDB();
             await setStoredValue('characters', unwrapForStorage(characters.value), { clone: false });
@@ -2549,6 +2557,10 @@ const app = createApp({
         // PNG 角色卡的头像连同整张卡的数据一起保存，可达十几 MB。界面显示改用短的 blob 地址，
         // 否则每次重绘背景样式、每新建一个消息头像，浏览器都要重新解析整段 data URL。
         let avatarDisplayCache = { source: '', url: '' };
+        const lightScope = () => [currentCharacter.value?.uuid, activeStoryBranchId.value];
+        const light = window.ShoreLight?.mount(lightScope);
+        const openLight = () => light?.show();
+        watch([() => currentCharacter.value?.uuid, activeStoryBranchId], () => light?.pause(), {flush:'sync'});
         const currentCharacterAvatar = computed(() => {
             const source = currentCharacter.value?.avatar || '';
             const comma = source.indexOf(',');
@@ -4952,6 +4964,8 @@ const app = createApp({
                 enabled:allowWorldRecall(), picks:[], assessment:{status:'not_found'}, grepIds:new Set() };
             if(recallTurn.discussion && (recallTurn.owner!==generationCharacterId || recallTurn.branch!==requestBranch
                 || recallTurn.user!==latestUserMessage))return;
+            const lens = proactive ? null : light?.frame(recallTurn,activeToolDepth,latestUserMessage);
+            lens?.count?.(_classicMemoriesLoaded && memorySettings.enabled ? classicMemories.value.length : null);
             let calendarTurn;
             // Narrating a dream needs attribution, not access to another world.
             let worldApi, liveWorldPicks = [], worldDiscussion = !!(recallTurn.discussion || recallTurn.reference || scope.reported);
@@ -5214,6 +5228,7 @@ const app = createApp({
                             _classicMemory: true,
                             _suppressUiTemplateCorrection: true
                         };
+                        lens?.placed(memory);
                         chatHistoryForContext[retainedAssistantIndex] = {
                             ...chatHistoryForContext[retainedAssistantIndex],
                             content: Number.isInteger(retainedUserIndex) ? memory.summary
@@ -5237,6 +5252,7 @@ const app = createApp({
                                 _suppressUiTemplateCorrection: true
                             };
                         }
+                        lens?.placed(memory);
                         chatHistoryForContext[assistantIndex] = {
                             ...chatHistoryForContext[assistantIndex],
                             content: memory.summary,
@@ -5260,6 +5276,7 @@ const app = createApp({
                     const sourceMessages = sourceIndexes.length > 0
                         ? sourceIndexes.map(sourceIndex => chatHistory.value[sourceIndex]).filter(source => source && source.role === m.role)
                         : [m];
+                    if (lens && m.role==='assistant' && sourceIndexes.length===1) lens.raw(sourceMessages[0]);
                     const cleanSourceContent = (source) => {
                         // Remove internal thinking/COT from history before sending, then restore only the retained recent blocks.
                         const attributedHistory = source.worldDiscussion && (source !== latestUserMessage || proactive);
@@ -5490,7 +5507,8 @@ const app = createApp({
                 // 召回与主请求共用取消处理，避免停止时遗漏状态和计时器的清理。
                 let existingQueryEmbedding;
                 if (memorySettings.enabled && memorySettings.mode === MEMORY_MODE_ENHANCED) {
-                    const recalled = await selectEnhancedMemories(requestSignal, embedding => { existingQueryEmbedding = embedding; }, proactive);
+                    const recalled = await selectEnhancedMemories(requestSignal, embedding => { existingQueryEmbedding = embedding; }, proactive, lens);
+                    lens?.selected(recalled);
                     messages = appendEnhancedMemoryRecall(messages, recalled);
                 }
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
@@ -5756,6 +5774,7 @@ const app = createApp({
                 const responseResult = await requestTrackedChatCompletion({
                     model: requestModel,
                     messages: apiMessages,
+                    observeReady: lens?.packet,
                     onBeforeRequest: prepareRequest,
                     mapRequestMessages: async (outgoing,attempt,tools) => {
                         if(attempt>1)assemblyStart=performance.now();
@@ -5883,6 +5902,7 @@ const app = createApp({
                     }
                 }, activeToolDepth > 0 ? 'tool_continuation' : 'chat');
                 if (requestSignal.aborted || (proactive && !proactive.isCurrent())) throw createAbortReason();
+                lens?.response(responseResult.toolCalls?.length,responseResult.finishReason);
                 if(archiveOffered){
                     const calls=responseResult.toolCalls.filter(call=>call.function?.name===ChantArchive.toolName);
                     if(calls.length){
@@ -6052,6 +6072,8 @@ const app = createApp({
                 } else {
                     collapseActiveNativeReasoning();
                     const saved=await saveChatHistoryNow(generationScope, generationHistory);
+                    if(lens && saved && sameScope() && !generationFailed && !wasCancelled && !toolResponse && !requestSignal.aborted)
+                        lens.reply(assistantMessage?.id);
                     if(saved && mainInput && sameScope() && !generationFailed && !wasCancelled && !toolResponse &&
                        !requestSignal.aborted && allowWorldRecall() && assistantMessage?.worldRecallSources?.length &&
                        assistantMessage===chatHistory.value.at(-1) && !scope.exit)groundedReply=assistantMessage;
@@ -6669,6 +6691,7 @@ const app = createApp({
             const concurrency = normalizeClassicMemoryConcurrency(memorySettings.classicConcurrency);
             let completed = 0;
             let memorySourceForSave = null;
+            const groupReceipt=light?.ticket();
             onProgress?.(0, groups.length);
             try {
                 for (let offset = 0; offset < groups.length; offset += concurrency) {
@@ -6746,6 +6769,7 @@ const app = createApp({
                             ...classicMemories.value.filter(memory => !sourceIds.has(memory.id)),
                             mergedMemory
                         ];
+                        groupReceipt?.mark(mergedMemory);
                         memorySourceForSave = classicMemories.value;
                         completed++;
                         onProgress?.(completed, groups.length);
@@ -6753,7 +6777,7 @@ const app = createApp({
                     if (failed) break;
                 }
             } finally {
-                if (completed > 0) await saveClassicMemoriesNow(storyScopeId, memorySourceForSave);
+                if (completed > 0) await observedMemorySave(groupReceipt,storyScopeId, memorySourceForSave);
             }
         };
 
@@ -6865,7 +6889,7 @@ const app = createApp({
             }
         };
 
-        const generateAndStoreClassicMemory = async (job, signal) => {
+        const generateAndStoreClassicMemory = async (job, signal, receipt) => {
             if (!job || job.epoch !== _classicExtractionEpoch) return false;
             if (currentCharacter.value?.uuid !== job.characterId || getCurrentStoryBranchScopeId() !== job.storyScopeId || hasClassicMemoryForJob(job)) return false;
             const inFlightKey = `${job.epoch}:${job.key}`;
@@ -6891,6 +6915,7 @@ const app = createApp({
                     sourceUserText: job.sourceUserText,
                     sourceAssistantText: job.sourceAssistantText
                 }));
+                receipt?.mark(classicMemories.value.at(-1));
                 return true;
             } finally {
                 _classicSummaryInFlightKeys.delete(inFlightKey);
@@ -6998,8 +7023,14 @@ const app = createApp({
             }
         };
 
-        const selectEnhancedMemories = async (signal, reuseQuery, proactive) => {
-            const sources = getSummarySources(classicMemories.value).filter(memory => canIndexMainlineSummary(memory) && hasCurrentSummaryEmbedding(memory));
+        const selectEnhancedMemories = async (signal, reuseQuery, proactive, lens) => {
+            const sources = getSummarySources(classicMemories.value).filter(memory => {
+                const eligible=canIndexMainlineSummary(memory);
+                const current=eligible && hasCurrentSummaryEmbedding(memory);
+                if(!current && !memory.chantSource) lens?.skip(memory,eligible?'index':'excluded');
+                return current;
+            });
+            lens?.candidates(sources.length);
             if (!sources.length) return [];
             const latestUser = [...chatHistory.value].reverse().find(message => message.role === 'user');
             const query = String((proactive && latestUser?.worldDiscussion ? localWorldDiscussionText(latestUser) : latestUser?.content) || '').trim();
@@ -7021,16 +7052,19 @@ const app = createApp({
                     const memory = sources[index];
                     const score = cosineSimilarity(queryVector, getSummaryEmbedding(memory));
                     if (score >= SUMMARY_RECALL_MIN_SIMILARITY) selected.push({ ...memory, score });
+                    else if(!memory.chantSource) lens?.skip(memory,'threshold');
                     if (index > 0 && index % 256 === 0) {
                         await yieldToUi();
                         if (!isCurrent()) return [];
                     }
                 }
-                return selected.sort((a, b) => b.score - a.score || a.turn - b.turn)
-                    .slice(0, SUMMARY_RECALL_LIMIT).sort((a, b) => a.turn - b.turn);
+                const ranked=selected.sort((a, b) => b.score - a.score || a.turn - b.turn);
+                lens?.ranks(ranked,SUMMARY_RECALL_LIMIT);
+                return ranked.slice(0, SUMMARY_RECALL_LIMIT).sort((a, b) => a.turn - b.turn);
             } catch (error) {
                 if (signal?.aborted || error.name === 'AbortError') throw error;
                 if (isCurrent()) {
+                    lens?.failed();
                     console.warn('[增强记忆] 召回失败：', error.message);
                     showToast('记忆召回失败，本次仍使用总结上下文', 'warning');
                 }
@@ -7169,10 +7203,11 @@ const app = createApp({
             return trimMemoryText(stripMemoryCitations(stripDisabledImageGenContext(stripNextResponsePrompt(stripUiTemplateUpdateBlock(cleanMain)))), 5000);
         };
 
-        const buildKeywordToolSnippet = (text, matchedTerms) => {
+        const buildKeywordToolSnippet = (text, matchedTerms, cut) => {
             const source = String(text || '').trim();
             if (source.length <= 1400) return source;
             const lowerSource = source.toLowerCase();
+            cut?.();
             const firstIndex = matchedTerms
                 .map(term => lowerSource.indexOf(String(term || '').toLowerCase()))
                 .filter(index => index >= 0)
@@ -7195,7 +7230,7 @@ const app = createApp({
                 });
             });
 
-            const scored = [];
+            const scored = [], clips = options.onCut ? new WeakSet() : null;
             messages.forEach((message, index) => {
                 if (!message || message.role === 'system') return;
                 if (options.excludeMessageId && message.id === options.excludeMessageId) return;
@@ -7209,6 +7244,7 @@ const app = createApp({
                 const fullQueryMatched = lowerText.includes(lowerTerms[0]);
                 const roleLabel = message.role === 'user' ? '用户' : '角色卡';
                 const speaker = message.name || (message.role === 'user' ? user.name : currentCharacter.value?.name) || roleLabel;
+                let clipped=false;
                 scored.push({
                     turn: turnByMessageIndex.get(index) || getConversationTurnAtIndexFromSnapshot(snapshot, index) || '?',
                     role: message.role,
@@ -7216,11 +7252,12 @@ const app = createApp({
                     matchedTerms,
                     score: (fullQueryMatched ? 100 : 0) + matchedTerms.length,
                     messageIndex: index,
-                    dialogueText: `${roleLabel}：${buildKeywordToolSnippet(text, matchedTerms)}`
+                    dialogueText: `${roleLabel}：${buildKeywordToolSnippet(text, matchedTerms, ()=>{clipped=true})}`
                 });
+                if(clipped)clips?.add(scored.at(-1));
             });
 
-            return scored
+            const hits=scored
                 .sort((a, b) => {
                     const scoreDiff = b.score - a.score;
                     if (scoreDiff !== 0) return scoreDiff;
@@ -7228,6 +7265,8 @@ const app = createApp({
                 })
                 .slice(0, Math.max(ACTIVE_TOOL_MIN_RESULT_COUNT, Math.min(ACTIVE_TOOL_MAX_RESULT_COUNT, Number(limit) || ACTIVE_TOOL_DEFAULT_RESULT_COUNT)))
                 .sort((a, b) => a.messageIndex - b.messageIndex);
+            if(clips && hits.length)options.onCut(hits.some(hit=>clips.has(hit)));
+            return hits;
         };
 
         const getTavilyErrorDetailText = (detail) => {
@@ -8611,7 +8650,7 @@ const app = createApp({
                     const toolUi = requestUis.get(call.index ?? position);
                     const toolCall = parseNativeActiveToolCall(call, requestTools);
                     if (toolCall.tool?.type===ACTIVE_TOOL_KEYWORD_TYPE && recallTurn) recallTurn.grepIds.add(call.id);
-                    let payload;
+                    let payload, lightPage, lightCut;
                     try {
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         if (position >= 5) throw new Error('单次最多执行 5 项工具调用');
@@ -8649,7 +8688,7 @@ const app = createApp({
                             ? [generateRandomResultForTool(toolCall)]
                             : isWebActiveTool(toolCall.tool)
                                 ? await searchWebByTavilyForTool(toolCall.query, toolCall.tool, toolAbort.signal)
-                                : searchDialogueByKeywordForTool(toolCall.query, toolCall.tool.resultCount, { excludeMessageId: assistantMessage.id });
+                                : searchDialogueByKeywordForTool(toolCall.query, toolCall.tool.resultCount, { excludeMessageId: assistantMessage.id, onCut:light?.state()==='on'?value=>{lightCut=value}:undefined });
                         if (toolAbort.signal.aborted) throw createAbortReason();
                         payload = {
                             status: results.length ? 'ok' : 'empty',
@@ -8667,6 +8706,12 @@ const app = createApp({
                         toolUi.status = 'error';
                         toolUi.error = payload.error;
                     }
+                    if (light?.state()==='on' && payload.status==='ok' && call.function.name==='fry_journal_find') {
+                        const item=payload.results?.[0];
+                        lightPage=item?.entry ? (toolCall?.calendar?.offset?'page':'detail') : 'list';
+                        lightCut=item?.next!=null ? true : lightPage==='list'?undefined:false;
+                    }
+                    light?.tool(recallTurn,call.id,call.function.name,payload.status,lightPage,lightCut);
                     toolUi.resultText = JSON.stringify(payload, null, 2);
                     console.info('[工具调用]', { 工具: call.function.name, 状态: payload.status, 条数: toolUi.resultCount, ...(payload.error ? { 错误: payload.error } : {}) });
                     let repeatedGrep = false;
@@ -8820,9 +8865,10 @@ const app = createApp({
                     let summarized = 0;
                     reportSummary(0, jobs.length);
 
+                    const receipt=light?.ticket();
                     const runClassicJob = async job => {
                         try {
-                            const added = await generateAndStoreClassicMemory(job, batchController.signal);
+                            const added = await generateAndStoreClassicMemory(job, batchController.signal, receipt);
                             if (added || hasClassicMemoryForJob(job)) reportSummary(++summarized, jobs.length);
                             return { job, added };
                         } catch (error) {
@@ -8836,7 +8882,7 @@ const app = createApp({
                         const results = await Promise.all(group.map(runClassicJob));
                         if (_classicBatchExtractAbort !== batchController || batchController.signal.aborted) break;
 
-                        if (results.some(result => result.added)) await saveClassicMemoriesNow();
+                        if (results.some(result => result.added)) await observedMemorySave(receipt);
                         for (const failed of results.filter(result => result.error)) {
                             if (!manual) throw failed.error;
                             let retryError = failed.error;
@@ -8851,7 +8897,7 @@ const app = createApp({
                                 const retryResult = await runClassicJob(failed.job);
                                 if (!retryResult.error) {
                                     if (retryResult.added) {
-                                        await saveClassicMemoriesNow();
+                                        await observedMemorySave(receipt);
                                     }
                                     break;
                                 }
@@ -11791,7 +11837,7 @@ const app = createApp({
             quotaValue, quotaLoading, quotaError,
             // Memory System Exports
             reviewState, showRepair, closeRepair, repairAction,
-            dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, attributionStats, canCheckRefs, openOldStats, closeOldStats, copyOldStats,
+            lightReady: !!light, openLight, dialogueReviewOpen, dialogueReview, oldStats, oldStatsStatus, attributionStats, canCheckRefs, openOldStats, closeOldStats, copyOldStats,
             classicMemoryPage, classicMemoryPageCount, findNumber,findMode,findHint,matchedId,turnPage,seekMemory,memoryTop, memorySettings, retryingClassicMemoryId, retryClassicMemory,
             isActiveBatchExtracting: isClassicBatchExtracting,
             showMemoryBackfillModal, memoryBackfillProgress,
