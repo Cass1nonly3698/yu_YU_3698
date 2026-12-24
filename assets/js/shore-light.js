@@ -21,6 +21,13 @@ function copy(s,m){
     return {...entry(m),type:m.secondaryCompressed?'group':'leaf',
         children:m.secondaryCompressed&&Array.isArray(m.sourceMemories)?m.sourceMemories.slice(0,16).map(entry):[]};
 }
+const day=24*60*60*1000;
+// A one-session generation never implies consent to resume.
+function authorized(grant,now=Date.now()){
+    return !!grant && typeof grant.token==='string' && /^\d+(?:\.\d+){3}$/.test(grant.token) &&
+        Number.isSafeInteger(grant.since) && grant.since>0 && grant.since<=now &&
+        grant.until===grant.since+day && now<grant.until;
+}
 const stamp=()=>Math.floor(Date.now()/60000)*60000;
 // Only application-internal namespace IDs, never content, names, message IDs or request material.
 async function partition(owner,branch){
@@ -42,22 +49,29 @@ function open(sweepOnly){
 }
 // A generation check and the write are in the same transaction. A stale page cannot undo clear.
 async function transact(op,scope,live,row){
-    const db=await open(op==='sweep');
+    const db=await open(op==='sweep'||op==='resume');
     try{
-        return await new Promise((resolve,reject)=>{
+        const execute=op=>new Promise((resolve,reject)=>{
             const tx=db.transaction(['rounds','eras'],'readwrite'), rows=tx.objectStore('rounds'), eras=tx.objectStore('eras');
             let result,denied=false;
             tx.onerror=e=>{e.preventDefault();e.stopPropagation();try{tx.abort()}catch{}};
             tx.onabort=()=>reject(Error());
             tx.oncomplete=()=>denied?reject(Error()):resolve(result);
             const safe=fn=>e=>{try{fn(e.target.result)}catch{tx.abort()}};
+            if(op==='resume'||op==='stop'){
+                eras.get(scope).onsuccess=safe(grant=>{
+                    if(authorized(grant)&&op==='resume')result=grant;
+                    else if(grant && ('until' in grant || 'since' in grant) && (!row||row===grant.token))eras.delete(scope);
+                });
+                return;
+            }
             const expires=Date.now()-lifetime;
             rows.index('time').openKeyCursor(IDBKeyRange.upperBound(expires)).onsuccess=safe(c=>{
                 if(c){rows.delete(c.primaryKey);c.continue();return}
                 if(op==='sweep'){
                     eras.openCursor().onsuccess=safe(x=>{
                         if(!x)return;
-                        if(x.value.at<=expires)x.delete();
+                        if(x.value.at<=expires||('until' in x.value&&!authorized(x.value)))x.delete();
                         x.continue();
                     });
                     return;
@@ -77,7 +91,8 @@ async function transact(op,scope,live,row){
                 }
                 if(op==='begin'){
                     if(live()){
-                        eras.put({token:row,at:stamp()},scope);
+                        if('until' in row&&!authorized(row)){denied=true;return}
+                        eras.put(row,scope);
                         eras.count().onsuccess=safe(n=>{
                             if(n<=cap)return;
                             let oldest,at=Infinity;
@@ -92,7 +107,7 @@ async function transact(op,scope,live,row){
                 }
                 eras.get(scope).onsuccess=safe(era=>{
                     if(!live()||row.data.at<=Date.now()-lifetime)return;
-                    if(era?.token!==row.era){denied=true;return}
+                    if(era?.token!==row.era || era.until!==row.until || (row.until&&!authorized(era))){denied=true;return}
                     if(row.id){
                         rows.get(row.id).onsuccess=safe(prev=>{
                             if(!prev||!live()||prev.scope!==scope)return;
@@ -108,6 +123,13 @@ async function transact(op,scope,live,row){
                 });
             });
         });
+        if(op!=='clear')return await execute(op);
+        // Enqueue both transactions together, even without Web Locks. Revoke even if
+        // deleting observations aborts, and never clear a later start from another tab.
+        const [stop,clear]=await Promise.allSettled([execute('stop'),execute('clear')]);
+        if(stop.status==='fulfilled'||clear.status==='fulfilled')live();
+        if(clear.status==='rejected')throw clear.reason;
+        return clear.value;
     }finally{db.close()}
 }
 // Reserve the order of clear/start at admission, before a slow panel read or key derivation.
@@ -118,9 +140,13 @@ async function control(fn){
 function mount(getScope){
     let hide=()=>{}, active=null,queue=Promise.resolve(),failed=false,epoch=0,timer;
     const tasks=new WeakMap(), association=new Map();
-    const pause=()=>{++epoch;active=null;association.clear()};
-    const fault=s=>{if(s===active){pause();failed=true}};
-    const valid=s=>!!s&&s===active&&s.scope.every((x,i)=>getScope()[i]===x);
+    const pause=()=>{clearTimeout(expiryTimer);++epoch;active=null;association.clear()};
+    function fault(s){
+        if(s!==active)return;
+        pause();failed=true;
+        if(s?.until)revoke(s.scope,s.era);
+    }
+    const valid=s=>!!s&&s===active&&!suspended&&!expired(s)&&s.scope.every((x,i)=>getScope()[i]===x);
     function guarded(f,s=active){try{return f()}catch{fault(s)}}
     function job(f){queue=queue.then(f,f);return queue}
     function sweep(){
@@ -130,55 +156,149 @@ function mount(getScope){
         clearTimeout(timer);
         timer=setTimeout(sweep,60000);
     }
-    sweep();
-    window.addEventListener('pagehide',()=>{pause();hide()});
-    window.addEventListener('pageshow',sweep);
-    const clearing=new Map(), clearErrors=new Set();
+    let suspended=false,expiryTimer,channel;
+    const clearing=new Map(), clearErrors=new Set(),stopping=new Map(),stopErrors=new Set();
+    const tagOf=scope=>JSON.stringify(scope);
+    const expired=s=>s?.until && (Date.now()<s.since||Date.now()>=s.until||performance.now()>=s.limit);
+    function session(key,scope,grant){
+        const next={key,scope,era:grant.token,editions:new Map(),next:0};
+        if(grant.until){
+            if(!authorized(grant))return;
+            const left=grant.until-Date.now();
+            Object.assign(next,{since:grant.since,until:grant.until,limit:performance.now()+left});
+            expiryTimer=setTimeout(()=>{if(active===next)expire()},Math.max(1,left));
+        }
+        active=next;failed=false;
+    }
+    function expire(){
+        if(!expired(active))return;
+        const {key,era}=active;
+        pause();
+        // Expiry is enforced independently of this best-effort cleanup.
+        transact('stop',key,null,era).catch(()=>{});
+    }
+    function remaining(){
+        expire();
+        return active?.until && valid(active)
+            ? Math.max(0,Math.min(active.until-Date.now(),active.limit-performance.now())) : 0;
+    }
     function state(){
-        const tag=JSON.stringify(getScope());
+        expire();
+        const tag=tagOf(getScope());
         if(clearing.has(tag))return 'clearing';
+        if(stopping.has(tag))return 'stopping';
+        if(stopErrors.has(tag))return 'stop-failed';
         if(clearErrors.has(tag))return 'clear-failed';
-        return failed?'failed':active?'on':'off';
+        return failed?'failed':valid(active)?'on':'off';
+    }
+    function restore(){
+        const scope=[...getScope()],tag=tagOf(scope),pin=epoch;
+        const match=()=>pin===epoch&&!suspended&&tag===tagOf(getScope())&&!clearing.has(tag)&&
+            !stopping.has(tag)&&!stopErrors.has(tag)&&!clearErrors.has(tag)&&!failed;
+        if(!scope[0]||!scope[1]||!match()||(active&&!active.until))return;
+        return job(async()=>{
+            try{
+                if(!match())return;
+                const key=await partition(...scope);
+                const grant=indexedDB.databases&&!(await indexedDB.databases()).some(x=>x.name===DB)
+                    ? null : await transact('resume',key);
+                if(!match())return;
+                if(active?.until && active.era===grant?.token){expire();return}
+                if(active)pause();
+                if(authorized(grant))session(key,scope,grant);
+            }catch{if(match()&&active)fault(active)}
+        });
+    }
+    function changed(){try{channel?.postMessage(1)}catch{}}
+    try{
+        channel=new BroadcastChannel(DB+'-revoked');
+        channel.onmessage=()=>{if(active?.until)restore()};
+    }catch{}
+    // app.js invokes pause synchronously on character/branch changes. The panel uses command().
+    let currentTag=tagOf(getScope());
+    function pauseScope(){
+        hide();
+        const next=tagOf(getScope());
+        if(currentTag===next)return command('pause');
+        currentTag=next;
+        pause();failed=false;restore();
+    }
+    sweep();
+    restore();
+    window.addEventListener('pagehide',()=>{suspended=true;pause();hide()});
+    window.addEventListener('pageshow',()=>{suspended=false;sweep();restore()});
+    document.addEventListener('visibilitychange',()=>{expire();if(!document.hidden)restore()});
+    function revoke(scope,token){
+        const tag=tagOf(scope);
+        if(stopping.has(tag))return stopping.get(tag);
+        const task=control(async()=>transact('stop',await partition(...scope),null,token)).then(()=>{
+            stopErrors.delete(tag);changed();
+            if(!token&&tag===tagOf(getScope()))failed=false;
+            return true;
+        },()=>{stopErrors.add(tag);return false}).finally(()=>stopping.delete(tag));
+        stopping.set(tag,task);
+        return task;
     }
     async function command(op){
-        // The tag lives only in this mount. The database still sees just the original partition key.
-        const scope=[...getScope()],tag=JSON.stringify(scope),pending=clearing.get(tag);
+        expire();
+        const scope=[...getScope()],tag=tagOf(scope),pending=clearing.get(tag);
+        const start=op==='start'||op==='day';
         if(op==='clear'){
             if(pending)return pending;
             pause();
-            // An accepted deletion outlives its view. No epoch checks, re-targeting or post-delete
-            // reads: only the commit of the rows + era transaction can acknowledge this request.
-            const task=control(async()=>transact('clear',await partition(...scope))).then(()=>{
+            // Pin the target now. Revocation survives an aborted deletion of observations.
+            let revoked=false;
+            const task=control(async()=>{
+                const key=await partition(...scope);
+                await transact('clear',key,()=>{revoked=true});
+                stopErrors.delete(tag);
+                changed();
+            }).then(()=>{
                 clearErrors.delete(tag);
-                if(tag===JSON.stringify(getScope()))failed=false;
+                if(tag===tagOf(getScope()))failed=false;
                 return true;
             },()=>{
+                if(!revoked)stopErrors.add(tag);
+                else {stopErrors.delete(tag);changed()}
                 clearErrors.add(tag);
                 return false;
             }).finally(()=>clearing.delete(tag));
             clearing.set(tag,task);
             return task;
         }
-        if(op==='start'&&(pending||clearErrors.has(tag)))return [];
-        if(op==='pause'||op==='start')pause();
-        const pin=epoch,match=()=>pin===epoch&&scope.every((x,i)=>getScope()[i]===x);
+        if(op==='stop'||(op==='pause'&&active?.until)){
+            if(pending)return pending;
+            pause();
+            return revoke(scope);
+        }
+        if(start&&(suspended||pending||stopping.has(tag)||stopErrors.has(tag)||clearErrors.has(tag)))return [];
+        if(op==='day'&&active?.until)return command('read');
+        if(op==='pause'||start)pause();
+        const pin=epoch,match=()=>pin===epoch&&!suspended&&tag===tagOf(getScope());
         try{
-            if(op==='start')await control(async()=>{
-                const key=await partition(...scope);
-                if(!match())return;
-                const era=crypto.getRandomValues(new Uint32Array(4)).join('.');
-                await transact('begin',key,match,era);
-                if(match()){active={key,scope,era,editions:new Map(),next:0};failed=false}
-            });
+            if(start){
+                const since=Date.now();
+                await control(async()=>{
+                    const key=await partition(...scope);
+                    if(!match())return;
+                    const grant={token:crypto.getRandomValues(new Uint32Array(4)).join('.'),at:stamp()};
+                    if(op==='day')Object.assign(grant,{since,until:since+day});
+                    await transact('begin',key,match,grant);
+                    if(match())session(key,scope,grant);
+                    changed();
+                });
+            }
             return await job(async()=>{
                 if(pending)await pending;
+                if(stopping.has(tag))await stopping.get(tag);
                 if(!match())return [];
                 if(op==='read'&&indexedDB.databases&&!(await indexedDB.databases()).some(x=>x.name===DB))return [];
                 const list=await transact('read',await partition(...scope));
                 return match()?list:[];
             });
-        }catch{if(match()){pause();failed=true}return []}
+        }catch{if(match())fault(active);return []}
     }
+
     function store(r){
         const s=r.session;
         if(!valid(s)||r.data.at<=Date.now()-lifetime||r.pending)return;
@@ -187,7 +307,7 @@ function mount(getScope){
             try{
                 r.pending=false;
                 if(!valid(s)||r.dropped)return;
-                const id=await transact('put',s.key,()=>valid(s),{id:r.id,era:s.era,data:r.data});
+                const id=await transact('put',s.key,()=>valid(s),{id:r.id,era:s.era,until:s.until,data:r.data});
                 if(!r.id){r.id=id;r.dropped=!id}
             }catch{fault(s)}
         });
@@ -315,8 +435,8 @@ function mount(getScope){
             },s)
         };
     }
-    const api={pause:()=>{pause();hide()},command,state,
-        show:()=>{hide();hide=openPanel(api)},
+    const api={pause:pauseScope,command,state,remaining,
+        show:()=>{hide();restore();hide=openPanel(api)},
         frame:(...a)=>guarded(()=>frame(...a)),tool:(...a)=>guarded(()=>tool(...a)),ticket:()=>guarded(ticket)};
     return api;
 }
@@ -357,6 +477,12 @@ function openPanel(api) {
     p{font-size:14px}p+p{margin-top:5px}.tip,article small{font-size:13px;line-height:1.58;color:var(--hint);display:block;margin-top:4px}
     .good{color:var(--mint);font-weight:500}.warn{color:var(--rose)}summary{padding:10px 0;font-size:14px}details p{font-size:13px}
     .repeat{color:#546789;margin:9px 0 4px;padding:10px 12px;background:#f1f4fa;border-radius:10px}
+    #mode{display:flex;gap:3px;margin-top:14px;padding:3px;background:#f4efef;border-radius:14px}
+    #mode button{flex:1;font-size:14px;color:var(--hint);padding:5px}
+    #mode button[aria-pressed=true]{background:#fff;color:var(--rose);font-weight:600}
+    #duration{margin-top:9px}#duration.running{color:var(--mint);font-size:15px;font-weight:600;margin-top:15px}
+    #mode[hidden],#duration[hidden]{display:none}
+    footer{gap:3px;white-space:nowrap}footer button,footer button:first-child{min-width:44px;padding:8px 6px}
     </style>
     <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
 <defs>
@@ -408,8 +534,13 @@ function openPanel(api) {
     <button aria-label="关闭">×</button></header>
     <aside><svg preserveAspectRatio="xMaxYMax slice" viewBox="0 0 170 160"><use href="#beacon"/></svg>
     <strong></strong><h2></h2><p></p></aside>
+    <div id="mode" role="group" aria-label="观察时长" hidden>
+        <button id="single" type="button">单次观察</button>
+        <button id="daily" type="button" aria-label="连续观察 24 小时">连续 24 小时</button>
+    </div>
+    <p id="duration" hidden></p>
     <footer></footer><p id="clear-note" role="status" aria-live="polite"></p><div id="rounds"></div><nav aria-label="切换请求包"></nav><div id="body"></div>
-    <p class="tip" id="legend">只看开启后的记录。切换角色或分支、重开页面会暂停。全机最多 100 轮，保留 7 天。</p></main>`;
+    <p class="tip" id="legend">只看开启后的记录。连续观察仅在原角色和分支恢复。全机最多 100 轮，保留 7 天。</p></main>`;
     const $=q=>root.querySelector(q);
     function add(el,tag,label,css){
         const n=document.createElement(tag);if(label!=null)n.textContent=label;
@@ -438,6 +569,10 @@ function openPanel(api) {
         $('aside strong').textContent=api.state()==='failed'?'记录不可用':on?'正在观察 · 当前分支':'观察已暂停';
         $('aside h2').textContent=p?'第 '+(part+1)+' 包 · '+phase[p.phase]:'跟一条记忆走走';
         $('aside p').textContent=p?'能核对带了哪些来源，无法确认细节是否还在。':'只记来源和包序，不留聊天内容。';
+        if(api.state()==='stop-failed'){
+            $('aside strong').textContent='本页已暂停';
+            if(!p)return;
+        }
         if(api.state()==='clear-failed'){
             $('aside strong').textContent='清空未完成';
             if(!p)return;
@@ -507,36 +642,71 @@ function openPanel(api) {
         more(wire(),'核对各来源版本',p.paths.map(x=>names[x.type]+' '+version(x)+' · '+(x.check==='full'?'已核对':'未知')));
         add(rootBox,'p','包序以准备发送时为准。不能证明对方已收到、理解或采用。M 是记忆编号，V 仅区分本次开灯看到的记录版本。','tip');
     }
+    let choice='start',busy=false,lastState='',clock;
+    function duration(){
+        const left=api.remaining?.()||0,on=api.state()==='on';
+        const seconds=Math.ceil(left/1000);
+        const time=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+            .map(n=>String(n).padStart(2,'0')).join(':');
+        $('#mode').hidden=on||busy||['clearing','stopping','stop-failed','clear-failed'].includes(api.state());
+        $('#single').setAttribute('aria-pressed',String(choice==='start'));
+        $('#daily').setAttribute('aria-pressed',String(choice==='day'));
+        const tip=$('#duration');
+        tip.className=left?'running':'tip';
+        tip.textContent=left?'连续观察 · 剩余 '+time:
+            on?'单次观察 · 切换角色、分支或重开即暂停。':
+            choice==='day'?'仅限当前角色和分支。关闭岸后照常计时，重开继续。':'单次观察 · 切换角色、分支或重开即暂停。';
+        tip.hidden=!on&&$('#mode').hidden;
+    }
     function controls(bar){
         bar.replaceChildren();
-        const on=api.state()==='on';
-        button(bar,on?'暂停观察':'开启观察',()=>refresh(on?'pause':'start')).disabled=api.state()==='clear-failed';
+        const state=api.state(),on=state==='on';
+        const timed=on&&api.remaining?.()>0,retry=state==='stop-failed';
+        const primary=retry?'重试停止':timed?'停止观察':on?'暂停观察':choice==='day'?'开启 24 小时':'开启观察';
+        const action=retry||timed?'stop':on?'pause':choice;
+        button(bar,primary,()=>refresh(action)).disabled=state==='clear-failed';
         button(bar,'更新',()=>refresh('read'));
         button(bar,'清空本分支',()=>refresh('clear'));
+        if(busy||state==='clearing'||state==='stopping')for(const b of bar.children)b.disabled=true;
+        lastState=state;
+        duration();
+    }
+    for(const [selector,value] of [['#single','start'],['#daily','day']]){
+        $(selector).onclick=()=>{if(!busy){choice=value;controls($('footer'))}};
     }
     async function refresh(op){
         const pin=++serial;
         const bar=$('footer'),picker=$('#rounds'),note=$('#clear-note');
         const result=api.command(op);
         note.textContent='';
+        busy=op!=='read'||['clearing','stopping'].includes(api.state());
+        if(busy)controls(bar);
         if(api.state()==='clearing'){
             records=[];picker.replaceChildren();$('nav').replaceChildren();$('#body').replaceChildren();
-            controls(bar);
-            for(const b of bar.querySelectorAll('button'))b.disabled=true;
             $('aside strong').textContent='观察已暂停';
             $('aside h2').textContent='正在清空…';
             $('aside p').textContent='只清理本分支的观察记录。';
             note.className='tip';note.textContent='清空完成前无法开启观察。';
+        }else if(api.state()==='stopping'){
+            $('aside strong').textContent='正在停止…';
+            note.className='tip';note.textContent='正在取消本分支的连续观察。';
         }
         const next=await result;
         if(pin!==serial||!dialog.open)return;
-        records=op==='clear'?[]:next;view=0;part=0;
+        busy=false;
+        if(op!=='read')choice='start';
+        records=op==='clear'?[]:op==='stop'?records:next;view=0;part=0;
         note.textContent='';
-        if(api.state()==='clear-failed'){
+        if(api.state()==='stop-failed'){
+            note.className='warn';
+            note.textContent='已暂停本页，但未能取消自动恢复。请点「重试停止」。';
+        }else if(api.state()==='clear-failed'){
             note.className='warn';
             note.textContent='清空未完成，原记录可能还在。请再点「清空本分支」重试。';
         }else if(op==='clear'&&next===true){
             note.className='good';note.textContent='本分支的观察记录已清空。';
+        }else if(op==='stop'&&next===true){
+            note.className='good';note.textContent='已停止连续观察，已有记录保留。';
         }
         picker.replaceChildren();
         controls(bar);
@@ -547,7 +717,18 @@ function openPanel(api) {
         }
         draw();
     }
-    const close=()=>{serial++;records=[];dialog.remove()};
+    function tick(){
+        if(!dialog.open||busy||!lastState)return;
+        if(lastState!==api.state()){
+            if(api.state()==='stop-failed'||lastState==='stopping'){refresh('read');return}
+            choice='start';
+            $('#clear-note').textContent='';
+            controls($('footer'));draw();
+        }else if(api.remaining?.())duration();
+    }
+    if(api.remaining)clock=setInterval(tick,1000);
+    const close=()=>{clearInterval(clock);serial++;records=[];dialog.remove()};
+
     $('header button').onclick=close;
     dialog.onclose=close;
     document.body.append(dialog);dialog.showModal();refresh('read');
