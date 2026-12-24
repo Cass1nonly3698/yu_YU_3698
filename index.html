@@ -2703,6 +2703,7 @@
                         </button>
                 </settings-page-header>
 
+                <button type="button" v-if="currentCharacter && lightReady" class="list-card mb-2 w-full p-3 text-primary-700" @click="openLight">探照灯 · 本机观察</button>
                 <template v-if="currentCharacter && activeStoryBranchId==='main'">
                     <button type="button" class="list-card mb-2 w-full p-3 text-primary-700" @click="openOldStats('attribution')">核对跨世界摘要</button>
                     <button type="button" class="list-card mb-4 w-full p-3 text-primary-700" @click="openOldStats">统计旧记忆疑点</button>
@@ -3412,7 +3413,7 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'core-utils', 'dialogue-memory', 'dialogue-memory-preview', 'api-utils', 'channel-capacity', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'lemuria-store', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'app'].forEach(name => {
+                'update-check', 'ui-components', 'proactive-messages', 'mailbox', 'chat-preferences', 'cottage-atmosphere', 'real-time', 'outdoor-weather', 'weather-meter', 'couple-calendar', 'calendar-chat', 'family-invitation', 'lemuria-store', 'shell-store', 'fry-journal', 'fry-chat', 'shell-actions', 'shore-light', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());
